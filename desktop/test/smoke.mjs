@@ -86,7 +86,7 @@ try {
   const deleted = await call('delete_app', { app_id });
   assert.match(deleted.text, /are deleted/);
   assert.match((await call('list_apps')).text, /There are no apps yet/);
-  assert.match((await call('list_backups')).text, /deleted:/);
+  assert.match((await call('list_backups')).text, /no longer in Appyard:/);
   assert.match(await goBack(deleted.text.match(/last backup is "([^"]+)"/)[1]), /second 1 items/);
   assert.match((await call('change_app', { app_id, summary: 'Third', files: [{ path: 'server.js', content: appSource('third') }] })).text, /is running/);
   assert.match((await call('check_app', { app_id })).text, /third 1 items/);

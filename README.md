@@ -90,14 +90,29 @@ Ask Claude in normal words, in the same chat or a new one:
 | Find an app again | "Show me my Appyard apps" |
 | Fix a problem | "My shopping list shows an error, please look at it" |
 | Pause an app | "Stop my shopping list" |
-| Remove an app and everything in it | "Delete my shopping list" (this cannot be undone) |
+| Remove an app | "Delete my shopping list" |
+| Bring back a deleted app | "Bring back the shopping list I deleted" |
+| Go back to an earlier moment | "Show me the backups of my shopping list", and then say which one you want |
 
 Good to know:
 
 - Your apps work while your computer is on and Docker Desktop is open.
 - The links work only on your own computer. Sending one to a friend does not work.
 - Apps cannot use the internet, so they can't show the weather or send email.
-- Don't use an app as the only place for something important. There is no automatic backup.
+
+## Backups
+
+Appyard saves your apps by itself, with everything you entered in them: before and after every change, before deleting an app, and
+once a day while Claude Desktop and Docker Desktop are open. The backups are normal files in the folder **Appyard backups**, in
+your home folder.
+
+- When you go back to a backup, everything you entered after that moment is gone from the app. Appyard makes a backup first, so
+  you can change your mind.
+- The folder is on the same computer. Copy it to a USB stick or another computer now and then, in case yours breaks. On a new
+  computer, put the folder in your home folder, set up Appyard, and ask Claude to bring back your apps.
+- Older backups are cleaned up by themselves. Appyard keeps the newest 20 of each app and one a day for a month, but at most
+  about 2 GB for each app.
+- Backups are not encrypted, and a deleted app stays in the folder. To remove an app for good, delete its folder there too.
 
 # If something goes wrong
 
@@ -112,5 +127,5 @@ Good to know:
 | The setup did not work | Write "try again" once. If it fails again, copy what Claude says and send it to the person who gave you Appyard |
 
 **Removing Appyard:** remove the extension in Claude Desktop's settings. Then open Docker Desktop, delete **appyard** under
-**Containers**, and delete the two entries that start with **appyard** under **Volumes**. This also deletes all your apps and
-what you saved in them.
+**Containers**, and delete the two entries that start with **appyard** under **Volumes**. This also deletes all your apps.
+Your backups stay in the folder **Appyard backups** until you delete it.

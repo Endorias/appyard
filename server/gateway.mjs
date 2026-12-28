@@ -19,6 +19,7 @@ const forward = (req, target) =>
     method: req.method,
     path: req.url,
     headers: { ...req.headers, 'x-forwarded-for': req.socket.remoteAddress },
+    agent: false, // A connection kept open would still lead to the old version after an update.
   });
 
 const server = http.createServer((req, res) => {

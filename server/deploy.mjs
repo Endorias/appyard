@@ -185,8 +185,9 @@ export async function release(id, commit, previousCommit) {
   while (Date.now() < deadline) {
     const { metadata, spec, status } = await kube('GET', pathOf('Deployment', APPS, `app-${id}`));
     const settled = status.observedGeneration >= metadata.generation && status.updatedReplicas === spec.replicas;
-    if (settled && status.availableReplicas === spec.replicas && status.replicas === spec.replicas) return { ok: true };
-    const [newest] = await podsOf(id);
+    const [newest, ...others] = await podsOf(id);
+    // Only done when the old version is gone, because until then it can still answer.
+    if (settled && status.availableReplicas === spec.replicas && !others.length) return { ok: true };
     if (newest?.metadata.labels['appyard/commit'] === commit && newest.status.containerStatuses?.[0].restartCount >= 2) break;
     await sleep(1000);
   }

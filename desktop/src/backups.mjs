@@ -154,6 +154,7 @@ export function backUp(id, reason) {
       problem = '';
       return saved;
     } catch (error) {
+      if (error.waiting) throw error; // Appyard itself is still starting.
       problem = error.message;
       throw new Notice(`The backup did not work: ${error.message}`);
     }

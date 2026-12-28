@@ -194,7 +194,7 @@ tool('list_backups', 'List backups',
       ...found.map((backups) => {
         const shown = backups.slice(0, app_id ? 100 : 5);
         return [
-          `"${backups[0].title}" (id ${backups[0].id})${current.has(backups[0].id) ? '' : ', deleted'}:`,
+          `"${backups[0].title}" (id ${backups[0].id})${current.has(backups[0].id) ? '' : ', no longer in Appyard'}:`,
           ...shown.map(({ name, reason, bytes }) => `- ${name} | ${reason} | ${Math.max(1, Math.round(bytes / 1024))} KB`),
           ...(shown.length < backups.length ? [`- and ${backups.length - shown.length} older ones: give app_id to see them`] : []),
         ].join('\n');

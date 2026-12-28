@@ -19,6 +19,20 @@ The repository is private, so sign in to GitHub first, for example with [GitHub 
 
 The extension sets up Appyard on the computer by itself, in `~/.appyard`. Removing the extension does not remove the apps.
 
+### Backups
+
+The extension also saves the apps to `~/Appyard backups/APP-ID/`, before and after every change, before deleting or restoring an app,
+and once a day while it runs. Each backup is one `.tar.gz` with `app.json`, `code/`, `data/` and `history.bundle` (the app's Git
+history). Unpacking one by hand works without Appyard.
+
+- Copying happens in a short-lived container without a network, which reaches only that one app's folder (`server/backup.mjs`).
+  This needs Docker 26 or newer.
+- SQLite databases are copied so that the copy is consistent, also while the app writes to them.
+- This is only for an Appyard on the same computer. On a server, use `move.sh pack` for now.
+- Deleting an app on Appyard's own page does not make a last backup.
+
+### Changing the extension
+
 After changing the code, rebuild it with `cd desktop && npm install && npm run build`, and commit the new `appyard.mcpb`.
 Raise the version in `server/package.json` as well: the extension updates an installed Appyard only when the version is newer.
 
