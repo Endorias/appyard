@@ -1,11 +1,41 @@
 # Appyard
 
-Tell Claude what you want, and get a small app that runs on your own computer. For example a shopping list, a habit
-tracker or a page for your club. You don't need to know anything about programming.
+**Tell Claude what you want, and get a small app that runs safely on your own computer.**
 
-"Appyard" is a working name.
+For example a shopping list, a habit tracker or a page for your club. You describe it in a normal chat in Claude Desktop. Claude
+writes the app, Appyard starts it in its own closed box, and you get a link that opens it in your browser. You don't need to know
+anything about programming.
 
-**Want to change the code or run Appyard on a server?** See [DEVELOPERS.md](DEVELOPERS.md).
+"Appyard" is a working name. **Want to change the code or run Appyard on a server?** See [DEVELOPERS.md](DEVELOPERS.md).
+
+## Why not just let Claude make the app?
+
+Claude can also make apps without Appyard, in two ways: as a page inside Claude (an "artifact"), or as a program that it runs
+directly on your computer. Appyard is for apps that you want to keep using, without giving them the run of your computer.
+
+- **An app can't get at your things.** Each app runs in its own closed box, called a container. It can't open your documents, use the
+  internet or see your other apps. If there is a mistake in an app, the trouble stays in its own box.
+- **Your data stays with you.** What you enter is saved on your own computer, not on a website.
+- **Your apps don't depend on the chat.** They keep working when you close Claude, and using them doesn't count towards your Claude
+  limits.
+- **A bad change doesn't break your app.** If a new version doesn't start, the old one keeps running.
+- **You can go back.** Appyard saves your apps and what you entered in them by itself. You can return to an earlier moment,
+  or bring back an app that you deleted.
+
+| | Page inside Claude (artifact) | Program that Claude runs on your computer | App in Appyard |
+|---|---|---|---|
+| Where the app and its data are | On Anthropic's servers | On your computer | On your computer |
+| What the app can reach | Not your files. It can use services you connected to Claude, if you allow it | Usually everything you can: your files and the internet | Only its own data |
+| What it can save | Text, [up to 20 MB, with a paid plan](https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them) | Anything | Anything, such as text, pictures and files |
+| Share it with a link | Yes | No | Not yet |
+| What you need to install | Nothing | Depends on the app | Docker Desktop and Appyard |
+
+**When is an artifact the better choice?** For something quick, something you want to send to others, or something you want to open on
+your phone. Also for an app that needs your calendar or another online service, because apps in Appyard can't use the internet.
+
+**Good to know about safety:** Claude writes the app, so what you type in the chat goes to Claude as usual. Claude also sees what an
+app shows when it checks whether the app works. The box around each app is strong but not perfect, so use Appyard for your own apps, not to
+run software from strangers.
 
 # Get started
 
