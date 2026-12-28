@@ -1,0 +1,53 @@
+# Runs the packed Claude Desktop extension on a real Windows machine, with Docker inside WSL 2, as in Docker Desktop.
+# It uses Actions minutes, so it only runs when started by hand or when pushing to the branch windows-test.
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-test]
+permissions:
+  contents: read
+jobs:
+  extension:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: Vampire/setup-wsl@v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: docker.io
+      - name: Start Docker inside WSL
+        shell: powershell
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- bash -c "systemctl stop docker docker.socket 2>/dev/null; uname -r; iptables --version"
+          Start-Process -WindowStyle Hidden wsl -ArgumentList '-d','Ubuntu-24.04','-u','root','--','bash','-c','"dockerd -H unix:///var/run/docker.sock -H tcp://0.0.0.0:2375 > /var/log/dockerd.log 2>&1"'
+          $env:DOCKER_HOST = 'tcp://localhost:2375'
+          for ($i = 0; $i -lt 30; $i++) { docker info --format '{{.ServerVersion}} {{.OSType}} {{.KernelVersion}}' 2>$null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 2 }
+          docker version
+          docker compose version
+          exit 0
+      - name: Unpack the extension
+        shell: powershell
+        run: |
+          Copy-Item appyard.mcpb extension.zip
+          Expand-Archive extension.zip extension
+          npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Set up Appyard and run an app
+        shell: powershell
+        env: { DOCKER_HOST: "tcp://localhost:2375" }
+        run: node desktop/test/smoke.mjs extension
+      - name: Details after a failure
+        if: failure()
+        shell: powershell
+        env: { DOCKER_HOST: "tcp://localhost:2375" }
+        run: |
+          docker ps -a
+          docker exec appyard-k3s kubectl get pods -A -o wide
+          docker exec appyard-k3s kubectl get events -A --sort-by=.lastTimestamp
+          docker logs --tail 80 appyard-k3s
+          wsl -d Ubuntu-24.04 -u root -- tail -30 /var/log/dockerd.log
+          exit 0
