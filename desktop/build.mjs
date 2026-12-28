@@ -17,7 +17,7 @@ await build({
 });
 
 // Only files that Git knows, so a local .env with keys can never end up in the bundle.
-const files = execFileSync('git', ['ls-files', '-z', '--', ':!desktop', ':!README.md', ':!DEVELOPERS.md', ':!appyard.mcpb', ':!.gitignore'], { cwd: '..' })
+const files = execFileSync('git', ['ls-files', '-z', '--', ':!desktop', ':!README.md', ':!DEVELOPERS.md', ':!appyard.mcpb', ':!.gitignore', ':!.gitattributes', ':!.github'], { cwd: '..' })
   .toString().split('\0').filter(Boolean);
 for (const file of files) {
   await mkdir(dirname(`${bundle}/appyard/${file}`), { recursive: true });

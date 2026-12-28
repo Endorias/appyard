@@ -1,55 +1,57 @@
 // Finds, starts and sets up Appyard on this computer, so that nobody has to open a terminal.
-import { execFile, spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { cp, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { docker as runDocker, dockerEnv, readSettings, setup } from '../../install/setup.mjs';
 
 const home = join(homedir(), '.appyard');
 const source = fileURLToPath(new URL('../appyard', import.meta.url));
-const logFile = join(home, 'setup.log');
-const pidFile = join(home, 'setup.pid');
+const progressFile = join(home, 'setup.json');
 export const version = JSON.parse(readFileSync(join(source, 'server/package.json'), 'utf8')).version;
 export const localUrl = 'http://localhost:8080';
 
-// Apps opened from the Dock or Finder do not get the PATH that a terminal has.
-const env = { ...process.env, PATH: [process.env.PATH, '/usr/local/bin', '/opt/homebrew/bin', join(homedir(), '.docker/bin')].filter(Boolean).join(':') };
-const command = (file, args) => new Promise((resolve) => {
-  execFile(file, args, { env, timeout: 20_000 }, (error, stdout) => resolve({ ok: !error, missing: error?.code === 'ENOENT', stdout: stdout.trim() }));
-});
+const env = dockerEnv();
+const docker = (args) => runDocker(args, { env, timeout: 20_000 });
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const setupPid = () => { try { return Number(readFileSync(pidFile, 'utf8')); } catch { return 0; } };
-const setupLog = () => { try { return readFileSync(logFile, 'utf8'); } catch { return ''; } };
-const setupRunning = () => { const pid = setupPid(); return pid > 0 && alive(pid); };
+// Claude Desktop can start this extension more than once, so the progress is shared through a file.
+const report = (progress) => writeFileSync(progressFile, JSON.stringify({ ...progress, at: Date.now() }), { mode: 0o600 });
+const progress = () => { try { return JSON.parse(readFileSync(progressFile, 'utf8')); } catch { return {}; } };
+const setupRunning = () => { const { step, at } = progress(); return !!step && Date.now() - at < 15_000; };
 
 /** Compares versions such as 0.10.0 and 0.9.2. */
 const older = (a, b) => (a ?? '0').localeCompare(b, 'en', { numeric: true }) < 0;
 
+/** Runs in the background. It stops if Claude Desktop closes; the next request then starts it again. */
 async function startSetup() {
   await mkdir(home, { recursive: true, mode: 0o700 });
-  await cp(source, home, { recursive: true, force: true });
-  const log = openSync(logFile, 'w', 0o600);
-  // Detached, so that closing Claude Desktop does not leave the setup half done.
-  const child = spawn('bash', ['setup.sh'], { cwd: home, env, detached: true, stdio: ['ignore', log, log] });
-  closeSync(log);
-  child.on('error', () => {});
-  if (child.pid) writeFileSync(pidFile, String(child.pid));
-  child.unref();
+  let step = 'Starting';
+  report({ step });
+  const heartbeat = setInterval(() => report({ step }), 5000);
+  cp(source, home, { recursive: true, force: true })
+    .then(() => setup({ folder: home, onStep: (text) => { step = text; report({ step }); } }))
+    .then(() => ({ done: true }), (error) => ({ problem: error.message }))
+    .then((result) => { clearInterval(heartbeat); report(result); });
 }
 
-const step = () => setupLog().match(/^\d\/4 .*$/gm)?.at(-1) ?? 'Starting';
-
-/** Setup leaves its last lines in the log. The final line of a finished setup is the password, which stays here. */
-function setupProblem() {
-  const log = setupLog();
-  if (!log || /^Password: /m.test(log)) return null;
-  return log.trim().split('\n').slice(-12).join('\n');
+/** Opens Docker Desktop. Returns whether that was possible. */
+async function openDocker() {
+  const candidates = process.platform === 'win32'
+    ? [`${env.LOCALAPPDATA}\\Programs\\DockerDesktop\\Docker Desktop.exe`, `${env.ProgramFiles}\\Docker\\Docker\\Docker Desktop.exe`]
+    : ['/Applications/Docker.app'];
+  const app = process.platform === 'linux' ? undefined : candidates.find(existsSync);
+  if (!app) return false;
+  const [file, args] = process.platform === 'win32' ? [app, []] : ['open', ['-ga', app]];
+  const child = spawn(file, args, { env, detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+  return true;
 }
 
 let restartedAt = 0;
-let reportedProblem = false;
+let dockerOpenedAt = 0;
 
 /**
  * Takes the next step towards a running Appyard.
@@ -57,30 +59,46 @@ let reportedProblem = false;
  * Returns { password } when it is ready, { wait } while something is happening, or { stop } when the person must act.
  */
 export async function prepare(probe) {
-  if (setupRunning()) return { wait: `Appyard is being set up on this computer. Now at step ${step()}. The first time takes a few minutes.` };
+  if (setupRunning()) return { wait: `Appyard is being set up on this computer. Now at step ${progress().step}. The first time takes a few minutes.` };
 
-  const docker = await command('docker', ['info', '--format', '{{.ServerVersion}}']);
-  if (docker.missing) {
+  const info = await docker(['info', '--format', '{{.ServerVersion}} {{.OSType}}']);
+  if (info.missing) {
     return { stop: 'Appyard needs Docker Desktop, which is not installed. Get it from https://www.docker.com/products/docker-desktop/, open it once, and then ask again.' };
   }
-  if (!docker.ok) {
-    if (process.platform === 'darwin' && (await command('open', ['-ga', 'Docker'])).ok) return { wait: 'Docker Desktop is starting.' };
-    return { stop: 'Docker Desktop is not running. Open it, wait until it says it is running, and then ask again.' };
+  if (info.code || !info.output) {
+    if (Date.now() - dockerOpenedAt < 180_000) return { wait: 'Docker Desktop is starting.' };
+    if (!dockerOpenedAt && await openDocker()) {
+      dockerOpenedAt = Date.now();
+      return { wait: 'Docker Desktop is starting.' };
+    }
+    dockerOpenedAt = 0;
+    return { stop: 'Docker Desktop is not running. Open it, wait until it says it is running, and then ask again. If it shows a message, follow that first.' };
+  }
+  if (info.output.endsWith('windows')) {
+    return { stop: 'Docker Desktop is set to Windows containers. Right-click the Docker icon next to the clock, choose "Switch to Linux containers", and then ask again.' };
   }
 
   // Someone may have set Appyard up by hand in another folder. Use that one instead of replacing it.
-  const container = await command('docker', ['inspect', 'appyard-k3s', '--format',
+  const container = await docker(['inspect', 'appyard-k3s', '--format',
     '{{.State.Running}}\t{{.State.StartedAt}}\t{{index .Config.Labels "com.docker.compose.project.working_dir"}}']);
-  const [running, startedAt, folder] = container.ok ? container.stdout.split('\t') : [];
+  const [running, startedAt, folder] = container.code ? [] : container.output.split('\t');
   const own = !folder || folder === home || !existsSync(join(folder, '.env'));
-  const password = passwordIn(own ? home : folder);
+  const password = readSettings(own ? home : folder).STUDIO_PASSWORD;
 
-  if (container.ok && running !== 'true') {
-    await command('docker', ['start', 'appyard-k3s']);
+  // A setup that failed or was cut off must be finished first, even if parts of Appyard already answer.
+  const { step, problem, retry } = progress();
+  if (own && problem) {
+    report({ retry: true });
+    return { stop: `Setting up Appyard did not work. Asking again tries once more. The error was:\n${problem}` };
+  }
+  if (own && (step || retry)) return beginSetup();
+
+  if (running && running !== 'true') {
+    await docker(['start', 'appyard-k3s']);
     restartedAt = Date.now();
     return { wait: 'Appyard is starting.' };
   }
-  if (container.ok && password) {
+  if (running && password) {
     const answer = await probe(password);
     if (answer && answer !== 'old' && !older(answer, version)) return { password };
     if (!answer && Date.now() - Math.max(restartedAt, Date.parse(startedAt)) < 120_000) return { wait: 'Appyard is starting.' };
@@ -91,20 +109,10 @@ export async function prepare(probe) {
     }
   }
 
-  const problem = setupProblem();
-  if (problem && !reportedProblem) {
-    reportedProblem = true;
-    return { stop: `Setting up Appyard did not work. Asking again tries once more. The end of the setup log:\n${problem}` };
-  }
-  reportedProblem = false;
-  await startSetup();
-  return { wait: 'Appyard is being set up on this computer. The first time takes a few minutes.' };
+  return beginSetup();
 }
 
-function passwordIn(folder) {
-  try {
-    return readFileSync(join(folder, '.env'), 'utf8').match(/^STUDIO_PASSWORD=(.+)$/m)?.[1];
-  } catch {
-    return undefined;
-  }
+async function beginSetup() {
+  await startSetup();
+  return { wait: 'Appyard is being set up on this computer. The first time takes a few minutes.' };
 }

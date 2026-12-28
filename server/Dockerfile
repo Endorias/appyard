@@ -6,5 +6,6 @@ RUN command -v git >/dev/null || (apt-get update && apt-get install -y --no-inst
 COPY --from=crane /ko-app/crane /usr/local/bin/crane
 WORKDIR /srv
 COPY . .
-RUN chmod +x hooks/post-receive pipeline/*.sh && git config --system core.hooksPath /srv/hooks
+# The files may arrive readable only by their owner, and the services run as another user.
+RUN chmod -R a+rX . && chmod a+x hooks/post-receive pipeline/*.sh && git config --system core.hooksPath /srv/hooks
 USER node

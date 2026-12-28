@@ -29,7 +29,7 @@
     { "name": "start_app", "description": "Start a stopped app" },
     { "name": "delete_app", "description": "Delete an app and its data" }
   ],
-  "compatibility": { "platforms": ["darwin"], "runtimes": { "node": ">=20.0.0" } },
+  "compatibility": { "platforms": ["darwin", "win32"], "runtimes": { "node": ">=20.0.0" } },
   "user_config": {
     "address": {
       "type": "string",
