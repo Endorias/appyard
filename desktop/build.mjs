@@ -1,4 +1,5 @@
-// Builds dist/appyard.mcpb: the extension plus the Appyard files that it sets up on the computer.
+// Builds appyard.mcpb in the top folder: the extension plus the Appyard files that it sets up on the computer.
+// The result is committed so that people can download it. Build and commit it again after changing the code.
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -16,7 +17,7 @@ await build({
 });
 
 // Only files that Git knows, so a local .env with keys can never end up in the bundle.
-const files = execFileSync('git', ['ls-files', '-z', '--', ':!desktop', ':!README.md', ':!.gitignore'], { cwd: '..' })
+const files = execFileSync('git', ['ls-files', '-z', '--', ':!desktop', ':!README.md', ':!appyard.mcpb', ':!.gitignore'], { cwd: '..' })
   .toString().split('\0').filter(Boolean);
 for (const file of files) {
   await mkdir(dirname(`${bundle}/appyard/${file}`), { recursive: true });
@@ -27,4 +28,4 @@ const { version } = JSON.parse(await readFile('../server/package.json', 'utf8'))
 const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
 await writeFile(`${bundle}/manifest.json`, JSON.stringify({ ...manifest, version }, null, 2));
 await cp('icon.png', `${bundle}/icon.png`);
-execFileSync('npx', ['mcpb', 'pack', bundle, 'dist/appyard.mcpb'], { stdio: 'inherit' });
+execFileSync('npx', ['mcpb', 'pack', bundle, '../appyard.mcpb'], { stdio: 'inherit' });

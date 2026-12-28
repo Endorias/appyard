@@ -11,7 +11,8 @@ Appyard's own page.
 No terminal and no API key needed. Claude writes the app in your chat, using your normal Claude plan.
 
 1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and open it once.
-2. Install [Claude Desktop](https://claude.com/download), then double-click `appyard.mcpb` and choose **Install**.
+2. Install [Claude Desktop](https://claude.com/download), then [download `appyard.mcpb`](https://github.com/Endorias/appyard/raw/main/appyard.mcpb),
+   double-click it and choose **Install**.
 3. In a new chat, ask for something: *"Use Appyard to make me a shared shopping list."*
 
 The first request also sets up Appyard, which takes a few minutes. Claude tells you when to continue. After that you get a link
@@ -20,7 +21,8 @@ to the running app. Ask for changes in the same chat or a new one.
 The extension keeps Appyard's files in `.appyard` in your home folder. Removing the extension does not remove your apps.
 On macOS 15 and older, app links open in Chrome or Firefox but not in Safari.
 
-To build `appyard.mcpb` yourself: `cd desktop && npm install && npm run build`. The file appears in `desktop/dist`.
+After changing the code, rebuild the extension with `cd desktop && npm install && npm run build`, and commit the new
+`appyard.mcpb`.
 
 ## Start with Appyard's own page
 
