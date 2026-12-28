@@ -1,7 +1,7 @@
 # Appyard
 
-Tell Claude what you want, and get a small app that runs on your own Mac. For example a shopping list, a habit tracker or a
-page for your club. You don't need to know anything about programming.
+Tell Claude what you want, and get a small app that runs on your own computer. For example a shopping list, a habit
+tracker or a page for your club. You don't need to know anything about programming.
 
 "Appyard" is a working name.
 
@@ -9,12 +9,29 @@ page for your club. You don't need to know anything about programming.
 
 # Get started
 
-You do steps 1 to 4 only once. You need a Mac, a Claude account and an internet connection. The extension does not work on
-Windows yet.
+You do steps 1 to 4 only once. You need a Claude account, an internet connection, and one of these:
+
+- a **Windows 11** computer with at least 8 GB of memory (an up-to-date Windows 10 may work, but Microsoft no longer supports it)
+- a **Mac** with one of the three newest macOS versions
 
 ## Step 1: Install Docker Desktop
 
 Docker Desktop is the program that keeps every app in its own closed box. You install it, open it, and then leave it alone.
+
+### On Windows
+
+1. Open the [Docker Desktop page](https://www.docker.com/products/docker-desktop/) and download the Windows version. Most
+   computers need **AMD64** (also called x86_64).
+2. Open the downloaded file and follow the steps. Keep the choices that are already filled in. If you can choose, **WSL 2** must
+   be on.
+3. If Windows asks to restart, do that.
+4. Open **Docker Desktop** from the Start menu and accept the agreement. If it asks you to sign in, you can skip that.
+5. If Docker Desktop says that **WSL** is missing or too old, let it install or update WSL, and restart the computer.
+
+Wait until Docker Desktop says that the engine is **running**. If it says that **virtualization** is switched off, ask someone who
+knows computers for help: that is a setting that you change while the computer starts up.
+
+### On a Mac
 
 1. Find out which chip your Mac has: click the **Apple logo** at the top left of the screen, then **About This Mac**. It says either
    **Apple** (such as M1 or M3) or **Intel**.
@@ -23,6 +40,8 @@ Docker Desktop is the program that keeps every app in its own closed box. You in
 3. Open the downloaded file and drag **Docker** onto the **Applications** folder.
 4. Open **Docker** from Applications and accept the agreement. If it asks about settings, keep the recommended ones. If it asks
    you to sign in, you can skip that.
+
+### Good to know
 
 Docker Desktop is free for personal use and small companies. Large companies need a paid plan.
 
@@ -46,8 +65,8 @@ You need one file, called `appyard.mcpb`. You don't have to download anything el
 2. Click **Install**.
 3. If it asks for an address and a password, leave both empty.
 
-If double-clicking does nothing, open **Settings** in Claude Desktop, go to **Extensions**, then **Advanced settings**, click
-**Install Extension…** and choose the file.
+If double-clicking does nothing, or Windows asks which program to use, open **Settings** in Claude Desktop, go to
+**Extensions**, then **Advanced settings**, click **Install Extension…** and choose the file.
 
 ## Step 5: Make your first app
 
@@ -75,8 +94,8 @@ Ask Claude in normal words, in the same chat or a new one:
 
 Good to know:
 
-- Your apps work while your Mac is on and Docker Desktop is open.
-- The links work only on your own Mac. Sending one to a friend does not work.
+- Your apps work while your computer is on and Docker Desktop is open.
+- The links work only on your own computer. Sending one to a friend does not work.
 - Apps cannot use the internet, so they can't show the weather or send email.
 - Don't use an app as the only place for something important. There is no automatic backup.
 
@@ -87,7 +106,8 @@ Good to know:
 | Claude says Docker is not installed or not running | Open Docker Desktop, wait a minute, and write "try again" |
 | Claude says Appyard is being set up or is starting | Wait a minute and write "continue" |
 | Claude writes code but does not make an app | Write "Use Appyard to create it". If Claude doesn't know Appyard, quit Claude Desktop completely, open it again and start a new chat |
-| The link does not open in Safari | Use Chrome or Firefox. Safari needs macOS 26 or newer for these links |
+| The link does not open in Safari on a Mac | Use Chrome or Firefox. Safari needs macOS 26 or newer for these links |
+| Claude says that Docker is set to Windows containers | Right-click the Docker icon next to the clock, choose "Switch to Linux containers", and write "try again" |
 | The link worked before but not now | Open Docker Desktop, wait a minute, and ask Claude to "check my app" |
 | The setup did not work | Write "try again" once. If it fails again, copy what Claude says and send it to the person who gave you Appyard |
 

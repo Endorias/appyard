@@ -22,6 +22,9 @@ The extension sets up Appyard on the computer by itself, in `~/.appyard`. Removi
 After changing the code, rebuild it with `cd desktop && npm install && npm run build`, and commit the new `appyard.mcpb`.
 Raise the version in `server/package.json` as well: the extension updates an installed Appyard only when the version is newer.
 
+`desktop/test/smoke.mjs` tests the packed extension from an empty computer to a working app. To run it on a real Windows
+machine, start the **Windows** workflow under **Actions** on GitHub, or push to the branch `windows-test`.
+
 ## Start with Appyard's own page
 
 This way, an agent inside Appyard does the work, and you type requests on a web page. You need
@@ -128,6 +131,7 @@ of another model. To use a different coding agent, replace the `claude` command 
 | `server/pipeline/` | Install, package, publish |
 | `server/modelproxy.mjs`, `egress.mjs`, `gateway.mjs` | Key proxy, npm-only way out, front door for apps |
 | `server/files.mjs` | Commits the files that come from Claude Desktop |
+| `install/` | The setup that `setup.sh` and the extension share |
 | `desktop/` | The Claude Desktop extension |
 | `agent/`, `app/` | The agent's image and the base image for apps |
 | `k8s/appyard.yaml` | Everything in Kubernetes, including the network rules |
