@@ -77,6 +77,8 @@
       <pre id="output" hidden></pre>
       <div id="log"></div>
     </div>
+    <p id="no-agent" hidden>To create or change an app, ask for it in Claude Desktop. To type requests here instead, add a
+      Claude API key to <code>.env</code> and run <code>setup.sh</code> again.</p>
     <form id="compose">
       <label id="prompt-label" for="prompt"></label>
       <textarea id="prompt" required maxlength="20000"></textarea>
@@ -89,7 +91,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const labels = { queued: 'Waiting to start', building: 'Building', deploying: 'Starting', ready: 'Running', failed: 'Last build failed' };
-let projects = [], usage = {}, selected = null, shownLog = '', deleteArmed = false;
+let projects = [], usage = {}, selected = null, agent = false, shownLog = '', deleteArmed = false;
 
 async function api(method, path, body) {
   const res = await fetch('/api/' + path, {
@@ -123,6 +125,8 @@ function render() {
   }));
   const p = projects.find((x) => x.id === selected);
   $('detail').hidden = !p;
+  $('compose').hidden = !agent;
+  $('no-agent').hidden = agent;
   $('prompt-label').textContent = p ? 'What should change?' : 'What do you want to build?';
   $('send').textContent = p ? 'Update app' : 'Build app';
   $('send').disabled = !!p && busy(p);
@@ -154,7 +158,7 @@ async function select(id) {
   $('output').hidden = true; $('logs').textContent = 'Show app output';
   $('log').replaceChildren(); $('error').textContent = '';
   render();
-  if (!id) $('prompt').focus();
+  if (!id && agent) $('prompt').focus();
   await refresh().catch(showError);
 }
 
@@ -207,6 +211,7 @@ $('login').onsubmit = async (event) => {
 
 let lastUsage = 0, lastStatus = '';
 async function start() {
+  ({ agent } = await api('GET', 'status'));
   await refresh();
   $('login').hidden = true; $('main').hidden = false;
   refreshUsage().catch(showError);

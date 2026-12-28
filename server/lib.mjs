@@ -28,14 +28,17 @@ export async function readBody(req, limit) {
   return Buffer.concat(chunks);
 }
 
-export async function readJson(req) {
-  const text = (await readBody(req, 256 * 1024)).toString();
+export async function readJson(req, limit = 256 * 1024) {
+  const text = (await readBody(req, limit)).toString();
   try {
     const value = JSON.parse(text || '{}');
     if (value && typeof value === 'object') return value;
   } catch {}
   throw Object.assign(new Error('Invalid JSON'), { status: 400 });
 }
+
+/** Largest request that carries an app's files. */
+export const SOURCE_LIMIT = 6 * 1024 * 1024;
 
 export function sendJson(res, status, value, headers = {}) {
   res.writeHead(status, { 'content-type': 'application/json', ...headers });

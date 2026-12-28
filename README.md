@@ -1,32 +1,54 @@
 # Appyard
 
 Type what you want, and an AI agent builds it. The finished app runs in a container of its own, apart from the agent.
-It works the same on a laptop and on a rented server, and needs only Docker.
+It works the same on a laptop and on a rented server, and needs only Docker. You ask for apps in Claude Desktop or on
+Appyard's own page.
 
 "Appyard" is a working name.
 
-## Start
+## Start with Claude Desktop (Mac)
 
-You need [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on a Mac or Windows) and a
-[Claude API key](https://platform.claude.com/). In a terminal, in this folder:
+No terminal and no API key needed. Claude writes the app in your chat, using your normal Claude plan.
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and open it once.
+2. Install [Claude Desktop](https://claude.com/download), then double-click `appyard.mcpb` and choose **Install**.
+3. In a new chat, ask for something: *"Use Appyard to make me a shared shopping list."*
+
+The first request also sets up Appyard, which takes a few minutes. Claude tells you when to continue. After that you get a link
+to the running app. Ask for changes in the same chat or a new one.
+
+The extension keeps Appyard's files in `.appyard` in your home folder. Removing the extension does not remove your apps.
+On macOS 15 and older, app links open in Chrome or Firefox but not in Safari.
+
+To build `appyard.mcpb` yourself: `cd desktop && npm install && npm run build`. The file appears in `desktop/dist`.
+
+## Start with Appyard's own page
+
+This way, an agent inside Appyard does the work, and you type requests on a web page. You need
+[Docker](https://docs.docker.com/get-docker/) and a [Claude API key](https://platform.claude.com/), which is billed separately.
+In a terminal, in this folder:
 
 ```bash
 ./setup.sh
 ```
 
-The first run takes a few minutes. It then prints the address, http://localhost:8080, and a password. On Windows, run it
-inside WSL. If an app's link does not open in Safari, use Chrome or Firefox: they accept addresses ending in `.localhost`.
+It prints the address, http://localhost:8080, and a password. On Windows, run it inside WSL.
 
 - Pause everything: `docker compose stop`. Continue: `docker compose start`.
 - Change a setting: edit `.env`, then run `./setup.sh` again.
 - Remove everything, **including all apps and their data**: `docker compose down -v`.
 
+If the extension set up Appyard, run these commands in `~/.appyard`.
+
 ## How it works
 
 ```
-prompt -> agent pod -> git push -> pipeline pod -> image -> app pod
-          (Claude)     (history)   (packages)              (your app)
+Claude Desktop ------> git commit -> pipeline pod -> image -> app pod
+prompt -> agent pod ->  (history)     (packages)              (your app)
 ```
+
+With Claude Desktop, Claude writes the files in the chat and the extension hands them to Appyard, which commits them. The code
+never runs on your computer outside its own container. With Appyard's page, the agent does the writing:
 
 1. **Agent.** Each request starts a new pod with Claude Code in it. It clones the app's Git repository, makes the change,
    and pushes. Then the pod is deleted.
@@ -39,7 +61,7 @@ All of this runs in one small Kubernetes ([k3s](https://k3s.io)), which itself r
 
 ## What is kept apart
 
-| | Claude's pod | Finished app |
+| | Agent's pod | Finished app |
 |---|---|---|
 | Your API key | No. A proxy outside the pod adds it | No |
 | Internet | Only the npm registry and the model | None |
@@ -51,6 +73,8 @@ Each app may use up to 256 MB of memory and each build up to 2 GB. Change this i
 
 Know these limits:
 
+- The Claude Desktop extension itself runs on your computer with your rights, because it has to start Docker. It only passes
+  files along and never runs app code. Claude does read what an app answers when it checks the app.
 - Containers share one Linux kernel. That is a weaker wall than a virtual machine. Use this with people you trust, not for
   anonymous users.
 - The `appyard-k3s` container is privileged, because it runs Kubernetes. On a server, use a machine that does nothing else.
@@ -85,7 +109,8 @@ ports 8080 and 8081 to the internet without it.
 
 ## Share it
 
-Give people this folder without your `.env`. Each person runs their own copy with their own API key. Anthropic's
+Give people `appyard.mcpb`, or this folder without your `.env`. Each person runs their own copy with their own Claude account
+or API key. Anthropic's
 [terms](https://code.claude.com/docs/en/legal-and-compliance) do not allow paying for or reselling Claude use to others.
 
 ## Other models
@@ -102,5 +127,7 @@ of another model. To use a different coding agent, replace the `claude` command 
 | `server/git.mjs`, `hooks/` | Git, and the hook that starts the pipeline |
 | `server/pipeline/` | Install, package, publish |
 | `server/modelproxy.mjs`, `egress.mjs`, `gateway.mjs` | Key proxy, npm-only way out, front door for apps |
+| `server/files.mjs` | Commits the files that come from Claude Desktop |
+| `desktop/` | The Claude Desktop extension |
 | `agent/`, `app/` | The agent's image and the base image for apps |
 | `k8s/appyard.yaml` | Everything in Kubernetes, including the network rules |

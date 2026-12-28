@@ -3,7 +3,8 @@ import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { env, gitToken, sameSecret, sendJson, validId } from './lib.mjs';
+import { commitFiles, readFiles } from './files.mjs';
+import { env, gitToken, readJson, sameSecret, sendJson, SOURCE_LIMIT, validId } from './lib.mjs';
 
 const root = env('GIT_ROOT', '/data');
 const secret = env('GIT_SECRET');
@@ -76,10 +77,21 @@ http.createServer(async (req, res) => {
     const id = repository.replace(/\.git$/, '');
     if (!validId(id)) return void res.writeHead(404).end();
 
-    if (req.method === 'DELETE' && !rest.length) {
+    // For the studio: delete a repository, or read and change files without a Git client.
+    if (!rest.length) {
       if (!sameSecret(req.headers.authorization, `Bearer ${internal}`)) return void res.writeHead(401).end();
-      await rm(`${root}/${id}.git`, { recursive: true, force: true });
-      return sendJson(res, 200, {});
+      const path = `${root}/${id}.git`;
+      if (req.method === 'DELETE') {
+        await rm(path, { recursive: true, force: true });
+        return sendJson(res, 200, {});
+      }
+      if (req.method === 'POST') {
+        const change = await readJson(req, SOURCE_LIMIT);
+        openRepository(id);
+        return sendJson(res, 200, await commitFiles(path, change));
+      }
+      if (req.method === 'GET') return sendJson(res, 200, existsSync(path) ? await readFiles(path) : { files: [], skipped: [] });
+      return void res.writeHead(405).end();
     }
 
     const writing = url.pathname.endsWith('/git-receive-pack') || url.searchParams.get('service') === 'git-receive-pack';
@@ -90,8 +102,8 @@ http.createServer(async (req, res) => {
     openRepository(id);
     serve(req, res, url);
   } catch (error) {
-    console.error(error);
+    if (!error.status) console.error(error);
     if (res.headersSent) res.destroy();
-    else res.writeHead(500).end();
+    else sendJson(res, error.status ?? 500, { error: error.status ? error.message : 'Git failed' });
   }
 }).listen(8080, () => console.log('git: ready'));

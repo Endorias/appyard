@@ -5,7 +5,7 @@ import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
-import { env, readJson, sameSecret, sendJson, validId } from './lib.mjs';
+import { env, readJson, sameSecret, sendJson, SOURCE_LIMIT, validId } from './lib.mjs';
 import { appOutput, cancelAgent, listApps, release, removeApp, runAgent, runPipeline, setRunning } from './deploy.mjs';
 import { sleep } from './kube.mjs';
 
@@ -16,6 +16,9 @@ const stateFile = env('STATE_FILE', '/data/state.json');
 const maxBuilds = Number(env('MAX_BUILDS', '2'));
 const secure = process.env.SECURE_COOKIES === 'true';
 const cookieName = secure ? '__Host-appyard' : 'appyard';
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+// Without a model API key there is no agent here, and apps come from Claude Desktop instead.
+const agent = process.env.AGENT_ENABLED === 'true';
 const REPAIRS = 2;
 const MAX_LOG = 400;
 
@@ -211,10 +214,56 @@ async function signIn(req, res) {
 
 // ---- API ----
 
-const summary = ({ id, title, status, commit }) => ({ id, title, status, deployed: !!commit, url: appUrl.replace('{id}', id) });
+const summary = (project) => ({
+  id: project.id,
+  title: project.title,
+  status: project.status,
+  deployed: !!project.commit,
+  url: appUrl.replace('{id}', project.id),
+  ...(project.status === 'failed' && { problem: project.log.findLast((line) => line.kind === 'error')?.text }),
+});
 
-async function promptFrom(req) {
-  const { prompt } = await readJson(req);
+async function git(method, id, body) {
+  const res = await fetch(`http://git:8080/${id}.git`, {
+    method,
+    headers: { authorization: `Bearer ${internal}` },
+    body: body && JSON.stringify(body),
+  });
+  const value = await res.json();
+  if (!res.ok) throw Object.assign(new Error(value.error ?? 'Git failed'), { status: res.status });
+  return value;
+}
+
+function newProject(title, from) {
+  const project = { id: newId(from), title, status: 'queued', log: [] };
+  projects[project.id] = project;
+  return project;
+}
+
+/** Takes finished files from Claude Desktop, commits them, and runs that commit. */
+async function saveFiles(project, { files, deleted, note }) {
+  const before = project.status;
+  project.status = 'queued'; // Holds the project while the commit is made.
+  project.cancelled = false;
+  let commit;
+  try {
+    ({ commit } = await git('POST', project.id, { files, deleted, message: note }));
+  } catch (error) {
+    project.status = before;
+    throw error;
+  }
+  log(project, 'user', note);
+  if (commit === project.commit) {
+    project.status = 'ready';
+    log(project, 'done', 'Nothing changed');
+    save();
+  } else deployCommit(project, commit);
+}
+
+const shortText = (value, fallback) => (typeof value === 'string' && value.trim() ? value.trim() : fallback).slice(0, 2000);
+
+function checkPrompt(prompt) {
+  if (!agent) throw Object.assign(new Error('No API key is set, so describe your app in Claude Desktop instead'), { status: 400 });
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 20_000) {
     throw Object.assign(new Error('Describe what you want in up to 20,000 characters'), { status: 400 });
   }
@@ -222,14 +271,27 @@ async function promptFrom(req) {
 }
 
 async function api(req, res, [resource, id, action]) {
+  if (resource === 'status') return sendJson(res, 200, { version, agent });
   if (resource !== 'projects') return sendJson(res, 404, { error: 'Not found' });
   if (!id) {
     if (req.method === 'GET') return sendJson(res, 200, Object.values(projects).reverse().map(summary));
     if (req.method === 'POST') {
-      const prompt = await promptFrom(req);
-      const project = { id: newId(prompt), title: prompt.split('\n')[0].slice(0, 80), log: [] };
-      projects[project.id] = project;
-      submit(project, prompt);
+      const body = await readJson(req, SOURCE_LIMIT);
+      let project;
+      if (body.files) {
+        const title = shortText(body.title, 'New app').split('\n')[0].slice(0, 80);
+        project = newProject(title, title);
+        try {
+          await saveFiles(project, { ...body, note: shortText(body.note, title) });
+        } catch (error) {
+          delete projects[project.id];
+          throw error;
+        }
+      } else {
+        const prompt = checkPrompt(body.prompt);
+        project = newProject(prompt.split('\n')[0].slice(0, 80), prompt);
+        submit(project, prompt);
+      }
       return sendJson(res, 201, summary(project));
     }
   }
@@ -239,6 +301,7 @@ async function api(req, res, [resource, id, action]) {
   if (!project) return sendJson(res, 404, { error: 'Not found' });
   const route = `${req.method} ${action ?? ''}`;
   if (route === 'GET ') return sendJson(res, 200, { ...summary(project), log: project.log });
+  if (route === 'GET files') return sendJson(res, 200, await git('GET', id));
   if (route === 'GET logs') return sendJson(res, 200, { logs: await appOutput(id) });
   if (route === 'POST cancel') {
     project.cancelled = true;
@@ -248,7 +311,13 @@ async function api(req, res, [resource, id, action]) {
 
   if (isBusy(project)) return sendJson(res, 409, { error: 'This app is still being built' });
   if (route === 'POST messages') {
-    submit(project, await promptFrom(req));
+    submit(project, checkPrompt((await readJson(req)).prompt));
+    return sendJson(res, 200, summary(project));
+  }
+  if (route === 'POST files') {
+    const body = await readJson(req, SOURCE_LIMIT);
+    if (isBusy(project)) return sendJson(res, 409, { error: 'This app is still being built' });
+    await saveFiles(project, { ...body, note: shortText(body.note, 'Changed') });
     return sendJson(res, 200, summary(project));
   }
   if (route === 'POST start' || route === 'POST stop') {
@@ -257,8 +326,7 @@ async function api(req, res, [resource, id, action]) {
   }
   if (route === 'DELETE ') {
     await removeApp(id);
-    const answer = await fetch(`http://git:8080/${id}.git`, { method: 'DELETE', headers: { authorization: `Bearer ${internal}` } });
-    if (!answer.ok) throw new Error('Could not delete the source');
+    await git('DELETE', id);
     delete projects[id];
     await save();
     return sendJson(res, 200, {});

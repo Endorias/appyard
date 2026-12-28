@@ -1,0 +1,50 @@
+{
+  "manifest_version": "0.3",
+  "name": "appyard",
+  "display_name": "Appyard",
+  "version": "0.0.0",
+  "description": "Ask Claude for an app and get one running in its own isolated container.",
+  "long_description": "Describe an app in a chat. Claude writes it, and Appyard runs it in its own container, apart from Claude and from your files.\n\nNeeds [Docker Desktop](https://www.docker.com/products/docker-desktop/), installed and open. Appyard sets itself up the first time you use it, which takes a few minutes.\n\nThis extension runs Docker on your computer and keeps its files in a folder named `.appyard` in your home folder.",
+  "author": { "name": "Appyard" },
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.mjs"],
+      "env": {
+        "APPYARD_URL": "${user_config.address}",
+        "APPYARD_PASSWORD": "${user_config.password}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "create_app", "description": "Create an app and start it" },
+    { "name": "change_app", "description": "Change an app's files and restart it" },
+    { "name": "list_apps", "description": "List your apps" },
+    { "name": "check_app", "description": "See whether an app works, and its output" },
+    { "name": "read_app_files", "description": "Read an app's source" },
+    { "name": "stop_app", "description": "Stop an app" },
+    { "name": "start_app", "description": "Start a stopped app" },
+    { "name": "delete_app", "description": "Delete an app and its data" }
+  ],
+  "compatibility": { "platforms": ["darwin"], "runtimes": { "node": ">=20.0.0" } },
+  "user_config": {
+    "address": {
+      "type": "string",
+      "title": "Appyard address",
+      "description": "Leave empty to run Appyard on this computer. To use one on a server, enter its https address.",
+      "default": "",
+      "required": false
+    },
+    "password": {
+      "type": "string",
+      "title": "Password",
+      "description": "Only needed with an address.",
+      "default": "",
+      "sensitive": true,
+      "required": false
+    }
+  }
+}
