@@ -5,7 +5,7 @@ import { cp, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docker as runDocker, dockerEnv, readSettings, setup } from '../../install/setup.mjs';
+import { docker as runDocker, dockerEnv, readSettings, serverBuild, setup } from '../../install/setup.mjs';
 
 const home = join(homedir(), '.appyard');
 const source = fileURLToPath(new URL('../appyard', import.meta.url));
@@ -13,8 +13,8 @@ const progressFile = join(home, 'setup.json');
 export const version = JSON.parse(readFileSync(join(source, 'server/package.json'), 'utf8')).version;
 export const localUrl = 'http://localhost:8080';
 
-const env = dockerEnv();
-const docker = (args) => runDocker(args, { env, timeout: 20_000 });
+export const env = dockerEnv();
+const docker = (args, options) => runDocker(args, { env, timeout: 20_000, ...options });
 
 // Claude Desktop can start this extension more than once, so the progress is shared through a file.
 const report = (progress) => writeFileSync(progressFile, JSON.stringify({ ...progress, at: Date.now() }), { mode: 0o600 });
@@ -50,6 +50,30 @@ async function openDocker() {
   return true;
 }
 
+/** Finds the running Appyard: { running, startedAt, folder, own, password }. */
+async function findAppyard() {
+  // Someone may have set Appyard up by hand in another folder. Use that one instead of replacing it.
+  const container = await docker(['inspect', 'appyard-k3s', '--format',
+    '{{.State.Running}}\t{{.State.StartedAt}}\t{{index .Config.Labels "com.docker.compose.project.working_dir"}}']);
+  const [running, startedAt, folder] = container.code ? [] : container.output.split('\t');
+  const own = !folder || folder === home || !existsSync(join(folder, '.env'));
+  return { running, startedAt, folder, own, password: readSettings(own ? home : folder).STUDIO_PASSWORD };
+}
+
+/** The password of an Appyard that runs and is up to date, or null. Starts and changes nothing. */
+export async function peek(probe) {
+  const { running, password } = await findAppyard();
+  if (running !== 'true' || !password || setupRunning()) return null;
+  const answer = await probe(password);
+  return answer && answer !== 'old' && !older(answer, version) ? password : null;
+}
+
+/** Makes the image for backups again, after someone cleaned up Docker. */
+export async function buildServer() {
+  const { folder, own } = await findAppyard();
+  await docker(serverBuild, { cwd: own ? home : folder, timeout: 600_000 });
+}
+
 let restartedAt = 0;
 let dockerOpenedAt = 0;
 
@@ -78,12 +102,7 @@ export async function prepare(probe) {
     return { stop: 'Docker Desktop is set to Windows containers. Right-click the Docker icon next to the clock, choose "Switch to Linux containers", and then ask again.' };
   }
 
-  // Someone may have set Appyard up by hand in another folder. Use that one instead of replacing it.
-  const container = await docker(['inspect', 'appyard-k3s', '--format',
-    '{{.State.Running}}\t{{.State.StartedAt}}\t{{index .Config.Labels "com.docker.compose.project.working_dir"}}']);
-  const [running, startedAt, folder] = container.code ? [] : container.output.split('\t');
-  const own = !folder || folder === home || !existsSync(join(folder, '.env'));
-  const password = readSettings(own ? home : folder).STUDIO_PASSWORD;
+  const { running, startedAt, folder, own, password } = await findAppyard();
 
   // A setup that failed or was cut off must be finished first, even if parts of Appyard already answer.
   const { step, problem, retry } = progress();

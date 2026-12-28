@@ -1,6 +1,8 @@
 // Tests the packed extension the way Claude Desktop uses it: an empty computer, then a real app.
 // It sets up Appyard on this computer, so it only runs on throwaway machines: CI=true node test/smoke.mjs FOLDER
 import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -65,7 +67,30 @@ try {
   assert.match(broken.text, /previous version is still running/);
   await call('change_app', { app_id, summary: 'Fix it', files: [{ path: 'server.js', content: appSource('second') }] });
   assert.match((await call('check_app', { app_id })).text, /second 1 items/);
-  assert.match((await call('delete_app', { app_id })).text, /deleted/);
+
+  // Every change made a backup by itself, with the data people had entered.
+  const { text: saved } = await call('back_up_app', { app_id });
+  const oneItem = saved.match(/backup "([^"]+)"/)[1];
+  assert.match((await call('list_backups', { app_id })).text, /Before the change|First version/);
+  assert((await readdir(join(homedir(), 'Appyard backups', app_id))).includes(`${oneItem}.tar.gz`));
+  assert.match((await call('check_app', { app_id, path: '/add' })).text, /second 2 items/);
+  const goBack = async (backup) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { text } = await call('restore_app', { app_id, backup });
+      if (!/continue waiting/.test(text)) break;
+    }
+    return (await call('check_app', { app_id })).text;
+  };
+  assert.match(await goBack(oneItem), /second 1 items/);
+
+  const deleted = await call('delete_app', { app_id });
+  assert.match(deleted.text, /are deleted/);
+  assert.match((await call('list_apps')).text, /There are no apps yet/);
+  assert.match((await call('list_backups')).text, /deleted:/);
+  assert.match(await goBack(deleted.text.match(/last backup is "([^"]+)"/)[1]), /second 1 items/);
+  assert.match((await call('change_app', { app_id, summary: 'Third', files: [{ path: 'server.js', content: appSource('third') }] })).text, /is running/);
+  assert.match((await call('check_app', { app_id })).text, /third 1 items/);
+  await call('delete_app', { app_id });
   console.log('Everything works.');
 } finally {
   await client.close();

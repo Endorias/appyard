@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { env, readJson, sameSecret, sendJson, SOURCE_LIMIT, validId } from './lib.mjs';
-import { appOutput, cancelAgent, listApps, release, removeApp, runAgent, runPipeline, setRunning } from './deploy.mjs';
+import { appOutput, cancelAgent, clearForRestore, listApps, release, removeApp, runAgent, runPipeline, setRunning } from './deploy.mjs';
 import { sleep } from './kube.mjs';
 
 const password = env('STUDIO_PASSWORD');
@@ -31,7 +31,7 @@ try {
   if (error.code !== 'ENOENT') throw error;
 }
 for (const project of Object.values(projects)) {
-  if (['queued', 'building', 'deploying'].includes(project.status)) {
+  if (['queued', 'building', 'deploying', 'restoring'].includes(project.status)) {
     project.status = 'failed';
     project.log.push({ kind: 'error', text: 'Interrupted by a restart. Send your request again.' });
   }
@@ -178,7 +178,7 @@ function submit(project, prompt) {
   deliver(project, prompt);
 }
 
-const isBusy = (project) => ['queued', 'building', 'deploying'].includes(project.status);
+const isBusy = (project) => ['queued', 'building', 'deploying', 'restoring'].includes(project.status);
 
 function newId(prompt) {
   const words = prompt.toLowerCase().normalize('NFKD').replace(/[^a-z0-9\s]/g, '').split(/\s+/)
@@ -219,6 +219,7 @@ const summary = (project) => ({
   title: project.title,
   status: project.status,
   deployed: !!project.commit,
+  commit: project.commit,
   url: appUrl.replace('{id}', project.id),
   ...(project.status === 'failed' && { problem: project.log.findLast((line) => line.kind === 'error')?.text }),
 });
@@ -260,6 +261,41 @@ async function saveFiles(project, { files, deleted, note }) {
   } else deployCommit(project, commit);
 }
 
+/** First half of putting back a backup: stops the app, or makes room for one that was deleted. */
+async function beginRestore(id, title) {
+  const project = Object.hasOwn(projects, id) ? projects[id] : { id, title: shortText(title, id).slice(0, 80), log: [] };
+  // A restore that was cut off can be started again.
+  if (isBusy(project) && project.status !== 'restoring') throw Object.assign(new Error('This app is still being built'), { status: 409 });
+  project.status = 'restoring';
+  projects[id] = project;
+  await save();
+  await clearForRestore(id);
+  return project;
+}
+
+/** Second half: the data is in place, so run the code that belongs to it. */
+async function finishRestore(project, { commit, note, problem }) {
+  if (project.status !== 'restoring') throw Object.assign(new Error('This app is not being restored'), { status: 409 });
+  project.cancelled = false;
+  if (problem) {
+    log(project, 'error', `Restoring did not work: ${shortText(problem, '')}`);
+    if (project.commit) {
+      project.status = 'queued';
+      deployCommit(project, project.commit);
+    } else {
+      project.status = 'failed';
+      save();
+    }
+    return;
+  }
+  const restored = await git('POST', project.id, { restore: commit, message: note });
+  log(project, 'user', note);
+  // The version that ran before does not belong to this data, so it is not kept as a fallback.
+  delete project.commit;
+  project.status = 'queued';
+  deployCommit(project, restored.commit);
+}
+
 const shortText = (value, fallback) => (typeof value === 'string' && value.trim() ? value.trim() : fallback).slice(0, 2000);
 
 function checkPrompt(prompt) {
@@ -297,6 +333,9 @@ async function api(req, res, [resource, id, action]) {
   }
   if (id === 'usage' && req.method === 'GET') return sendJson(res, 200, await listApps());
 
+  if (action === 'restore' && req.method === 'POST' && validId(id)) {
+    return sendJson(res, 200, summary(await beginRestore(id, (await readJson(req)).title)));
+  }
   const project = validId(id) && Object.hasOwn(projects, id) ? projects[id] : null;
   if (!project) return sendJson(res, 404, { error: 'Not found' });
   const route = `${req.method} ${action ?? ''}`;
@@ -309,7 +348,15 @@ async function api(req, res, [resource, id, action]) {
     return sendJson(res, 200, {});
   }
 
-  if (isBusy(project)) return sendJson(res, 409, { error: 'This app is still being built' });
+  if (route === 'POST restored') {
+    const body = await readJson(req);
+    await finishRestore(project, { ...body, note: shortText(body.note, 'Restored a backup') });
+    return sendJson(res, 200, summary(project));
+  }
+
+  if (isBusy(project)) {
+    return sendJson(res, 409, { error: project.status === 'restoring' ? 'A backup of this app is being put back. If that was cut off, restore it again' : 'This app is still being built' });
+  }
   if (route === 'POST messages') {
     submit(project, checkPrompt((await readJson(req)).prompt));
     return sendJson(res, 200, summary(project));

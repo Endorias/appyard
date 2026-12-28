@@ -3,7 +3,7 @@ import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { commitFiles, readFiles } from './files.mjs';
+import { commitFiles, readFiles, restoreCommit } from './files.mjs';
 import { env, gitToken, readJson, sameSecret, sendJson, SOURCE_LIMIT, validId } from './lib.mjs';
 
 const root = env('GIT_ROOT', '/data');
@@ -77,7 +77,7 @@ http.createServer(async (req, res) => {
     const id = repository.replace(/\.git$/, '');
     if (!validId(id)) return void res.writeHead(404).end();
 
-    // For the studio: delete a repository, or read and change files without a Git client.
+    // For the studio: delete a repository, read and change files without a Git client, or go back to a commit.
     if (!rest.length) {
       if (!sameSecret(req.headers.authorization, `Bearer ${internal}`)) return void res.writeHead(401).end();
       const path = `${root}/${id}.git`;
@@ -88,6 +88,9 @@ http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         const change = await readJson(req, SOURCE_LIMIT);
         openRepository(id);
+        if (change.restore) {
+          return sendJson(res, 200, await restoreCommit(path, { commit: change.restore, message: change.message, bundle: `${root}/restore-${id}.bundle` }));
+        }
         return sendJson(res, 200, await commitFiles(path, change));
       }
       if (req.method === 'GET') return sendJson(res, 200, existsSync(path) ? await readFiles(path) : { files: [], skipped: [] });

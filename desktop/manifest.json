@@ -4,7 +4,7 @@
   "display_name": "Appyard",
   "version": "0.0.0",
   "description": "Ask Claude for an app and get one running in its own isolated container.",
-  "long_description": "Describe an app in a chat. Claude writes it, and Appyard runs it in its own container, apart from Claude and from your files.\n\nNeeds [Docker Desktop](https://www.docker.com/products/docker-desktop/), installed and open. Appyard sets itself up the first time you use it, which takes a few minutes.\n\nThis extension runs Docker on your computer and keeps its files in a folder named `.appyard` in your home folder.",
+  "long_description": "Describe an app in a chat. Claude writes it, and Appyard runs it in its own container, apart from Claude and from your files.\n\nNeeds [Docker Desktop](https://www.docker.com/products/docker-desktop/), installed and open. Appyard sets itself up the first time you use it, which takes a few minutes.\n\nThis extension runs Docker on your computer and keeps its files in a folder named `.appyard` in your home folder. Backups of your apps are saved in a folder named `Appyard backups`, also in your home folder.",
   "author": { "name": "Appyard" },
   "icon": "icon.png",
   "server": {
@@ -27,7 +27,10 @@
     { "name": "read_app_files", "description": "Read an app's source" },
     { "name": "stop_app", "description": "Stop an app" },
     { "name": "start_app", "description": "Start a stopped app" },
-    { "name": "delete_app", "description": "Delete an app and its data" }
+    { "name": "delete_app", "description": "Delete an app and its data" },
+    { "name": "list_backups", "description": "List the backups of your apps" },
+    { "name": "back_up_app", "description": "Back up an app now" },
+    { "name": "restore_app", "description": "Go back to a backup, or bring back a deleted app" }
   ],
   "compatibility": { "platforms": ["darwin", "win32"], "runtimes": { "node": ">=20.0.0" } },
   "user_config": {

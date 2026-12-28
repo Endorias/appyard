@@ -1,7 +1,7 @@
 // Talks to Appyard's own API, on this computer or on a server.
 import http from 'node:http';
 import https from 'node:https';
-import { localUrl, prepare } from './local.mjs';
+import { localUrl, peek, prepare } from './local.mjs';
 
 // Claude Desktop gives up on a tool call after about a minute, so nothing here waits longer than this.
 export const PATIENCE_MS = 40_000;
@@ -69,6 +69,13 @@ async function connect(deadline) {
     await sleep(2000);
   }
   ready = true;
+}
+
+/** Whether the Appyard on this computer runs, without starting anything. */
+export async function reachable() {
+  if (!(await peek(probe))) return false;
+  ready = true;
+  return true;
 }
 
 /** Calls the API, first getting Appyard running and signing in if needed. */

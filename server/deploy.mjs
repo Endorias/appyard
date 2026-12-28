@@ -221,6 +221,22 @@ export async function appOutput(id) {
   return pod ? logTail(APPS, pod.metadata.name) : '';
 }
 
+/** Stops an app and waits until nothing uses its data, so that a backup can take its place. */
+export async function clearForRestore(id) {
+  await remove('Deployment', APPS, `app-${id}`);
+  const deadline = Date.now() + 35_000;
+  while (Date.now() < deadline) {
+    const claim = await kube('GET', pathOf('PersistentVolumeClaim', APPS, `app-${id}`));
+    const { items } = await kube('GET', '/api/v1/persistentvolumes');
+    const volume = items.some(({ spec }) => spec.claimRef?.namespace === APPS && spec.claimRef.name === `app-${id}`);
+    // After deleting an app, its folder is removed a little later. Data put back before that would be lost.
+    const deleting = claim ? !!claim.metadata.deletionTimestamp : volume;
+    if (!deleting && !(await podsOf(id)).length) return;
+    await sleep(500);
+  }
+  throw new Error('The app is still being stopped. Try again in a minute.');
+}
+
 export async function removeApp(id) {
   await remove('Deployment', APPS, `app-${id}`);
   await remove('Service', APPS, `app-${id}`);

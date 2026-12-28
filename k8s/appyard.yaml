@@ -52,6 +52,19 @@ metadata: { namespace: appyard-apps, name: studio }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appyard-studio }
 subjects: [{ kind: ServiceAccount, namespace: appyard, name: studio }]
 ---
+# Before putting back a backup, the studio waits until the data of a deleted app is really gone.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: appyard-studio-volumes }
+rules:
+  - { apiGroups: [""], resources: [persistentvolumes], verbs: [list] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: appyard-studio-volumes }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appyard-studio-volumes }
+subjects: [{ kind: ServiceAccount, namespace: appyard, name: studio }]
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: { namespace: appyard, name: studio }

@@ -90,7 +90,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const labels = { queued: 'Waiting to start', building: 'Building', deploying: 'Starting', ready: 'Running', failed: 'Last build failed' };
+const labels = { restoring: 'Putting back a backup', queued: 'Waiting to start', building: 'Building', deploying: 'Starting', ready: 'Running', failed: 'Last build failed' };
 let projects = [], usage = {}, selected = null, agent = false, shownLog = '', deleteArmed = false;
 
 async function api(method, path, body) {
@@ -103,7 +103,7 @@ async function api(method, path, body) {
   return value;
 }
 
-const busy = (p) => ['queued', 'building', 'deploying'].includes(p.status);
+const busy = (p) => ['queued', 'building', 'deploying', 'restoring'].includes(p.status);
 const running = (p) => usage[p.id]?.state === 'running';
 function describe(p) {
   if (busy(p)) return labels[p.status];
@@ -137,7 +137,7 @@ function render() {
   $('open').hidden = !running(p);
   $('power').hidden = $('logs').hidden = !p.deployed || busy(p);
   $('power').textContent = usage[p.id]?.state === 'stopped' ? 'Start' : 'Stop';
-  $('cancel').hidden = !busy(p) || p.status === 'deploying';
+  $('cancel').hidden = !busy(p) || ['deploying', 'restoring'].includes(p.status);
   $('delete').hidden = busy(p);
   $('delete').textContent = deleteArmed ? 'Delete the app and its data?' : 'Delete';
 }

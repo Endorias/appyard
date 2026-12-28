@@ -2,6 +2,7 @@
 // cannot touch this server's own files.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 
 const MAX_FILES = 200;
@@ -71,6 +72,31 @@ export async function commitFiles(repository, { files = [], deleted = [], messag
   } finally {
     await rm(index, { force: true });
   }
+}
+
+/**
+ * Makes an earlier commit the latest version again, as a new commit on top. A repository that was deleted gets
+ * its history back first, from the bundle that a backup contains.
+ */
+export async function restoreCommit(repository, { commit, message, bundle }) {
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw invalid('Not a commit');
+  if (existsSync(bundle)) {
+    await run(repository, ['-c', 'fetch.fsckObjects=true', 'fetch', '-q', bundle, 'refs/heads/main:refs/restored']);
+  }
+  let latest = await line(repository, ['rev-parse', '-q', '--verify', 'refs/heads/main'], { allowFailure: true });
+  if (!latest) {
+    latest = await line(repository, ['rev-parse', '--verify', 'refs/restored']);
+    await run(repository, ['update-ref', 'refs/heads/main', latest, '0'.repeat(40)]);
+  }
+  const tree = await line(repository, ['rev-parse', '--verify', `${commit}^{tree}`]);
+  if (tree !== await line(repository, ['rev-parse', `${latest}^{tree}`])) {
+    const restored = await line(repository, ['commit-tree', tree, '-p', latest], { input: message });
+    await run(repository, ['update-ref', 'refs/heads/main', restored, latest]);
+    latest = restored;
+  }
+  await run(repository, ['update-ref', '-d', 'refs/restored']);
+  await rm(bundle, { force: true });
+  return { commit: latest };
 }
 
 /** The latest version's text files. Large and binary files are only named. */

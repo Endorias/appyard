@@ -72,6 +72,10 @@ GIT_SECRET=${secret(32)}
 `, { mode: 0o600 });
 }
 
+const base = process.env.BUILD_BASE ? ['--build-arg', `BASE=${process.env.BUILD_BASE}`] : [];
+/** Builds the image of Appyard's own services, from Appyard's folder. */
+export const serverBuild = ['build', '-q', '-t', 'appyard-server:local', ...base, 'server'];
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** `onStep` is called with a short text as the setup moves along. Returns the settings. */
@@ -106,8 +110,7 @@ export async function setup({ folder, apiKey = '', onStep = () => {} }) {
   const agent = !!settings.ANTHROPIC_API_KEY;
 
   onStep('1/4 Building the images (a few minutes the first time)');
-  const base = process.env.BUILD_BASE ? ['--build-arg', `BASE=${process.env.BUILD_BASE}`] : [];
-  await run(['build', '-q', '-t', 'appyard-server:local', ...base, 'server']);
+  await run(serverBuild);
   await run(['build', '-q', '-t', 'appyard-app-base:local', 'app']);
   if (agent) await run(['build', '-q', '-t', 'appyard-agent:local', ...base, 'agent']);
 
