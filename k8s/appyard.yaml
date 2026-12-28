@@ -1,0 +1,403 @@
+# Appyard on any Kubernetes with network policies and the local-path storage that k3s includes.
+# Three namespaces keep the parts apart:
+#   appyard        the page, git, the registry and the proxies
+#   appyard-build  one short-lived pod per agent run and per pipeline run
+#   appyard-apps   the finished apps
+apiVersion: v1
+kind: Namespace
+metadata: { name: appyard, labels: { pod-security.kubernetes.io/enforce: restricted } }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: appyard-build, labels: { pod-security.kubernetes.io/enforce: restricted } }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: appyard-apps, labels: { pod-security.kubernetes.io/enforce: restricted } }
+---
+# Predictable folder names, so data can be moved to another machine.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: { name: appyard }
+provisioner: rancher.io/local-path
+parameters: { pathPattern: "{{ .PVC.Namespace }}/{{ .PVC.Name }}" }
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+---
+# The studio can manage pods in the build and apps namespaces, and nothing else in the cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { namespace: appyard, name: studio }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: appyard-studio }
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, persistentvolumeclaims]
+    verbs: [get, list, create, patch, delete]
+  - { apiGroups: [""], resources: [pods/log], verbs: [get] }
+  - { apiGroups: [apps], resources: [deployments], verbs: [get, list, create, patch, delete] }
+  - { apiGroups: [metrics.k8s.io], resources: [pods], verbs: [get, list] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { namespace: appyard-build, name: studio }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appyard-studio }
+subjects: [{ kind: ServiceAccount, namespace: appyard, name: studio }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { namespace: appyard-apps, name: studio }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appyard-studio }
+subjects: [{ kind: ServiceAccount, namespace: appyard, name: studio }]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { namespace: appyard, name: studio }
+spec: { storageClassName: appyard, accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { namespace: appyard, name: studio }
+spec:
+  selector: { app: studio }
+  type: NodePort
+  ports:
+    - { name: p8080, port: 8080, nodePort: 30080 }
+    - { name: p8090, port: 8090 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { namespace: appyard, name: studio }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: studio } }
+  template:
+    metadata: { labels: { app: studio } }
+    spec:
+      enableServiceLinks: false
+      serviceAccountName: studio
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: studio
+          image: appyard-server:local
+          imagePullPolicy: Never
+          command: [node, studio.mjs]
+          envFrom:
+            - configMapRef: { name: settings }
+            - secretRef: { name: studio }
+            - secretRef: { name: internal }
+          readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 3 }
+          resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: data, mountPath: /data }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: data, persistentVolumeClaim: { claimName: studio } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { namespace: appyard, name: git }
+spec: { storageClassName: appyard, accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { namespace: appyard, name: git }
+spec:
+  selector: { app: git }
+  ports:
+    - { name: p8080, port: 8080 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { namespace: appyard, name: git }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: git } }
+  template:
+    metadata: { labels: { app: git } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: git
+          image: appyard-server:local
+          imagePullPolicy: Never
+          command: [node, git.mjs]
+          envFrom:
+            - secretRef: { name: internal }
+          readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 3 }
+          resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: data, mountPath: /data }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: data, persistentVolumeClaim: { claimName: git } }
+---
+apiVersion: v1
+kind: Service
+metadata: { namespace: appyard, name: modelproxy }
+spec:
+  selector: { app: modelproxy }
+  ports:
+    - { name: p8787, port: 8787 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { namespace: appyard, name: modelproxy }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: modelproxy } }
+  template:
+    metadata: { labels: { app: modelproxy } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: modelproxy
+          image: appyard-server:local
+          imagePullPolicy: Never
+          command: [node, modelproxy.mjs]
+          envFrom:
+            - configMapRef: { name: settings }
+            - secretRef: { name: model }
+          readinessProbe: { tcpSocket: { port: 8787 }, periodSeconds: 3 }
+          resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { namespace: appyard, name: egress }
+spec:
+  selector: { app: egress }
+  ports:
+    - { name: p3128, port: 3128 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { namespace: appyard, name: egress }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: egress } }
+  template:
+    metadata: { labels: { app: egress } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: egress
+          image: appyard-server:local
+          imagePullPolicy: Never
+          command: [node, egress.mjs]
+          envFrom:
+            - configMapRef: { name: settings }
+          readinessProbe: { tcpSocket: { port: 3128 }, periodSeconds: 3 }
+          resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { namespace: appyard, name: gateway }
+spec:
+  selector: { app: gateway }
+  type: NodePort
+  ports:
+    - { name: p8081, port: 8081, nodePort: 30081 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { namespace: appyard, name: gateway }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: gateway } }
+  template:
+    metadata: { labels: { app: gateway } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: gateway
+          image: appyard-server:local
+          imagePullPolicy: Never
+          command: [node, gateway.mjs]
+          envFrom:
+            - configMapRef: { name: settings }
+          readinessProbe: { tcpSocket: { port: 8081 }, periodSeconds: 3 }
+          resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { namespace: appyard, name: registry }
+spec: { storageClassName: appyard, accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { namespace: appyard, name: registry }
+spec:
+  selector: { app: registry }
+  type: NodePort
+  ports:
+    - { name: p5000, port: 5000, nodePort: 30500 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { namespace: appyard, name: registry }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: registry } }
+  template:
+    metadata: { labels: { app: registry } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: registry
+          image: registry:3
+          env: [{ name: OTEL_TRACES_EXPORTER, value: none }]
+          readinessProbe: { tcpSocket: { port: 5000 }, periodSeconds: 3 }
+          resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: data, mountPath: /var/lib/registry }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: data, persistentVolumeClaim: { claimName: registry } }
+---
+# Network rules. Anything not listed below is blocked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard, name: deny }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard, name: studio }
+spec:
+  podSelector: { matchLabels: { app: studio } }
+  policyTypes: [Ingress]
+  ingress:
+    - { ports: [{ port: 8080 }] }
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: git } } }], ports: [{ port: 8090 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard, name: gateway }
+spec:
+  podSelector: { matchLabels: { app: gateway } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - { ports: [{ port: 8081 }] }
+  egress:
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-apps } } }], ports: [{ port: 3000 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }], ports: [{ port: 53, protocol: UDP }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard, name: git }
+spec:
+  podSelector: { matchLabels: { app: git } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-build } } }], ports: [{ port: 8080 }] }
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: studio } } }], ports: [{ port: 8080 }] }
+  egress:
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: studio } } }], ports: [{ port: 8090 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }], ports: [{ port: 53, protocol: UDP }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard, name: modelproxy }
+spec:
+  podSelector: { matchLabels: { app: modelproxy } }
+  policyTypes: [Ingress]
+  ingress:
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-build } }, podSelector: { matchLabels: { appyard/role: agent } } }], ports: [{ port: 8787 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard, name: egress }
+spec:
+  podSelector: { matchLabels: { app: egress } }
+  policyTypes: [Ingress]
+  ingress:
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-build } } }], ports: [{ port: 3128 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard, name: registry }
+spec:
+  podSelector: { matchLabels: { app: registry } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-build } }, podSelector: { matchLabels: { appyard/role: pipeline } } }], ports: [{ port: 5000 }] }
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: studio } } }], ports: [{ port: 5000 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard-build, name: deny }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard-build, name: agent }
+spec:
+  podSelector: { matchLabels: { appyard/role: agent } }
+  policyTypes: [Egress]
+  egress:
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: git } } }], ports: [{ port: 8080 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: modelproxy } } }], ports: [{ port: 8787 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: egress } } }], ports: [{ port: 3128 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard-build, name: pipeline }
+spec:
+  podSelector: { matchLabels: { appyard/role: pipeline } }
+  policyTypes: [Egress]
+  egress:
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: git } } }], ports: [{ port: 8080 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: registry } } }], ports: [{ port: 5000 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: egress } } }], ports: [{ port: 3128 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard-apps, name: apps }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: gateway } } }], ports: [{ port: 3000 }] }

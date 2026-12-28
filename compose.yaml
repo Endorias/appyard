@@ -1,0 +1,21 @@
+# One small Kubernetes (k3s). Everything else runs inside it, the same way on a laptop and on a server.
+name: appyard
+services:
+  k3s:
+    image: rancher/k3s:v1.34.3-k3s1
+    container_name: appyard-k3s
+    command: >-
+      server --node-name appyard --disable traefik --disable servicelb
+      --kubelet-arg=pod-max-pids=512
+    privileged: true
+    restart: unless-stopped
+    tmpfs: [/run, /var/run]
+    volumes:
+      - cluster:/var/lib/rancher/k3s
+      - files:/var/lib/rancher/k3s/storage
+    ports:
+      - "${STUDIO_BIND:-127.0.0.1}:8080:30080"
+      - "${APPS_BIND:-127.0.0.1}:8081:30081"
+volumes:
+  cluster: # Kubernetes itself. Can be rebuilt.
+  files: # Git repositories, app data and project list. This is what ./move.sh packs.

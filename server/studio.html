@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Appyard</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f6f5, #141817); --panel: light-dark(#fff, #1c2220);
+    --ink: light-dark(#17201d, #e6ebe9); --soft: light-dark(#5a6763, #98a5a0);
+    --line: light-dark(#d8dfdc, #303936); --accent: light-dark(#0b6b50, #5cc9a4);
+    --on-accent: light-dark(#fff, #0c1f18); --bad: light-dark(#a8321f, #f09a88);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  button, textarea, input { font: inherit; color: inherit; }
+  button { min-height: 40px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: pointer; }
+  button:hover { border-color: var(--soft); }
+  button:disabled { opacity: .5; cursor: default; }
+  .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  a.primary { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 14px; border-radius: 6px; text-decoration: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  textarea, input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+  textarea { resize: vertical; min-height: 88px; }
+  label { display: block; margin-bottom: 6px; font-weight: 600; }
+  h1 { margin: 0; font-size: 18px; } h2 { margin: 0; font-size: 22px; line-height: 1.3; overflow-wrap: anywhere; }
+  #login { max-width: 340px; margin: 18vh auto; padding: 0 20px; }
+  #login h1 { font-size: 26px; margin-bottom: 20px; } #login button { margin-top: 12px; width: 100%; }
+  #main { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 100vh; }
+  nav { border-right: 1px solid var(--line); padding: 20px 12px; }
+  nav header { display: flex; justify-content: space-between; align-items: center; padding: 0 8px 14px; }
+  #list { list-style: none; margin: 0; padding: 0; }
+  #list button { width: 100%; text-align: left; border-color: transparent; background: none; padding: 8px; }
+  #list button:hover { background: var(--panel); }
+  #list button[aria-current=true] { background: var(--panel); border-color: var(--line); }
+  #list b { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  small, .soft { color: var(--soft); font-size: 14px; }
+  .bad { color: var(--bad); }
+  section { padding: 28px clamp(16px, 4vw, 48px); max-width: 860px; width: 100%; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 22px; }
+  #log { border-top: 1px solid var(--line); margin-bottom: 20px; }
+  #log div { padding: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #log .user { margin: 8px 0; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+  #log .step { padding: 2px 0; color: var(--soft); font-size: 14px; }
+  #log .error { color: var(--bad); } #log .done { color: var(--accent); font-weight: 600; }
+  pre { padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+  form .bar { margin: 10px 0 0; }
+  #error { min-height: 24px; margin: 8px 0 0; }
+  @media (max-width: 720px) { #main { grid-template-columns: minmax(0, 1fr); } nav { border-right: 0; border-bottom: 1px solid var(--line); } #list { max-height: 30vh; overflow: auto; } }
+</style>
+
+<form id="login" hidden>
+  <h1>Appyard</h1>
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="current-password" required>
+  <button class="primary">Sign in</button>
+  <p id="login-error" class="bad" role="alert"></p>
+</form>
+
+<div id="main" hidden>
+  <nav aria-label="Apps">
+    <header><h1>Appyard</h1><button id="new">New app</button></header>
+    <ul id="list"></ul>
+  </nav>
+  <section>
+    <div id="detail" hidden>
+      <h2 id="title"></h2>
+      <small id="state" role="status"></small>
+      <div class="bar">
+        <a id="open" class="primary" target="_blank" rel="noopener noreferrer">Open app</a>
+        <button id="power"></button>
+        <button id="logs">Show app output</button>
+        <button id="cancel">Cancel</button>
+        <button id="delete" class="bad">Delete</button>
+      </div>
+      <pre id="output" hidden></pre>
+      <div id="log"></div>
+    </div>
+    <form id="compose">
+      <label id="prompt-label" for="prompt"></label>
+      <textarea id="prompt" required maxlength="20000"></textarea>
+      <div class="bar"><button id="send" class="primary"></button></div>
+    </form>
+    <p id="error" class="bad" role="alert"></p>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const labels = { queued: 'Waiting to start', building: 'Building', deploying: 'Starting', ready: 'Running', failed: 'Last build failed' };
+let projects = [], usage = {}, selected = null, shownLog = '', deleteArmed = false;
+
+async function api(method, path, body) {
+  const res = await fetch('/api/' + path, {
+    method, headers: { 'x-appyard': '1', 'content-type': 'application/json' }, body: body && JSON.stringify(body),
+  });
+  const value = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== 'login') { $('main').hidden = true; $('login').hidden = false; }
+  if (!res.ok) throw new Error(value.error || 'Something went wrong');
+  return value;
+}
+
+const busy = (p) => ['queued', 'building', 'deploying'].includes(p.status);
+const running = (p) => usage[p.id]?.state === 'running';
+function describe(p) {
+  if (busy(p)) return labels[p.status];
+  const app = usage[p.id];
+  const state = !p.deployed ? '' : running(p) ? 'Running' + (app.memory ? `, using ${app.memory}` : '') : app ? (app.state === 'stopped' ? 'Stopped' : 'Starting') : '';
+  return [p.status === 'failed' && labels.failed, state].filter(Boolean).join('. ') || labels[p.status];
+}
+
+function render() {
+  $('list').replaceChildren(...projects.map((p) => {
+    const item = document.createElement('li'), button = document.createElement('button');
+    const name = document.createElement('b'), state = document.createElement('small');
+    name.textContent = p.title; state.textContent = describe(p);
+    button.append(name, state);
+    button.setAttribute('aria-current', p.id === selected);
+    button.onclick = () => select(p.id);
+    item.append(button);
+    return item;
+  }));
+  const p = projects.find((x) => x.id === selected);
+  $('detail').hidden = !p;
+  $('prompt-label').textContent = p ? 'What should change?' : 'What do you want to build?';
+  $('send').textContent = p ? 'Update app' : 'Build app';
+  $('send').disabled = !!p && busy(p);
+  if (!p) return;
+  $('title').textContent = p.title;
+  $('state').textContent = describe(p);
+  $('open').href = p.url;
+  $('open').hidden = !running(p);
+  $('power').hidden = $('logs').hidden = !p.deployed || busy(p);
+  $('power').textContent = usage[p.id]?.state === 'stopped' ? 'Start' : 'Stop';
+  $('cancel').hidden = !busy(p) || p.status === 'deploying';
+  $('delete').hidden = busy(p);
+  $('delete').textContent = deleteArmed ? 'Delete the app and its data?' : 'Delete';
+}
+
+function renderLog(log) {
+  const key = JSON.stringify(log);
+  if (key === shownLog) return;
+  shownLog = key;
+  $('log').replaceChildren(...log.map(({ kind, text }) => {
+    const line = document.createElement('div');
+    line.className = kind; line.textContent = text;
+    return line;
+  }));
+}
+
+async function select(id) {
+  selected = id; shownLog = ''; deleteArmed = false;
+  $('output').hidden = true; $('logs').textContent = 'Show app output';
+  $('log').replaceChildren(); $('error').textContent = '';
+  render();
+  if (!id) $('prompt').focus();
+  await refresh().catch(showError);
+}
+
+async function refresh() {
+  projects = await api('GET', 'projects');
+  const id = selected;
+  if (id && !projects.some((p) => p.id === id)) selected = null;
+  render();
+  if (selected) { const { log } = await api('GET', 'projects/' + id); if (id === selected) renderLog(log); }
+}
+async function refreshUsage() { usage = await api('GET', 'projects/usage'); render(); }
+
+const showError = (error) => { $('error').textContent = error.message; };
+const act = (fn) => async (event) => {
+  event.preventDefault();
+  $('error').textContent = '';
+  const button = event.submitter ?? event.currentTarget;
+  button.disabled = true;
+  try { await fn(); } catch (error) { showError(error); } finally { button.disabled = false; render(); }
+};
+
+$('new').onclick = () => select(null);
+$('compose').onsubmit = act(async () => {
+  const prompt = $('prompt').value;
+  const p = await api('POST', selected ? `projects/${selected}/messages` : 'projects', { prompt });
+  $('prompt').value = '';
+  if (selected === p.id) await refresh(); else await select(p.id);
+});
+$('power').onclick = act(async () => {
+  await api('POST', `projects/${selected}/${usage[selected]?.state === 'stopped' ? 'start' : 'stop'}`);
+  await refreshUsage();
+});
+$('cancel').onclick = act(async () => { await api('POST', `projects/${selected}/cancel`); await refresh(); });
+$('logs').onclick = act(async () => {
+  const show = $('output').hidden;
+  if (show) $('output').textContent = (await api('GET', `projects/${selected}/logs`)).logs || 'No output yet';
+  $('output').hidden = !show;
+  $('logs').textContent = show ? 'Hide app output' : 'Show app output';
+});
+$('delete').onclick = act(async () => {
+  if (!deleteArmed) { deleteArmed = true; return; }
+  await api('DELETE', 'projects/' + selected);
+  await select(null);
+});
+$('login').onsubmit = async (event) => {
+  event.preventDefault();
+  try { await api('POST', 'login', { password: $('password').value }); $('password').value = ''; $('login-error').textContent = ''; start(); }
+  catch (error) { $('login-error').textContent = error.message; }
+};
+
+let lastUsage = 0, lastStatus = '';
+async function start() {
+  await refresh();
+  $('login').hidden = true; $('main').hidden = false;
+  refreshUsage().catch(showError);
+}
+setInterval(async () => {
+  if ($('main').hidden || document.hidden) return;
+  try {
+    await refresh();
+    const status = projects.map((p) => p.status).join();
+    if (status !== lastStatus || Date.now() - lastUsage > 10_000) { lastStatus = status; lastUsage = Date.now(); await refreshUsage(); }
+  } catch (error) { showError(error); }
+}, 2000);
+start().catch(() => {});
+</script>
+</html>

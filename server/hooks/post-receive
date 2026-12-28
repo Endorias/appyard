@@ -1,0 +1,15 @@
+#!/usr/bin/env node
+// Runs inside "git push", so the push returns only after the studio knows about the commit.
+import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
+
+const main = readFileSync(0, 'utf8').split('\n').map((l) => l.split(' ')).find(([, , ref]) => ref === 'refs/heads/main');
+if (main) {
+  const id = basename(process.cwd(), '.git');
+  const res = await fetch('http://studio:8090/pushed', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${process.env.INTERNAL_TOKEN}` },
+    body: JSON.stringify({ id, commit: main[1] }),
+  });
+  console.log(res.ok ? 'Handed over to the pipeline' : `The studio answered ${res.status}`);
+}

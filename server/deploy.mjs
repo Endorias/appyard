@@ -1,0 +1,228 @@
+// What runs in Kubernetes for each app: the agent's pod, the pipeline's pod, and the app itself.
+import { lookup } from 'node:dns/promises';
+import { createInterface } from 'node:readline';
+import { env, gitToken } from './lib.mjs';
+import { apply, kube, logStream, logTail, pathOf, remove, sleep } from './kube.mjs';
+
+const gitSecret = env('GIT_SECRET');
+const appMemory = env('APP_MEMORY', '256Mi');
+const buildMemory = env('BUILD_MEMORY', '2Gi');
+const buildMinutes = Number(env('BUILD_MINUTES', '20'));
+const model = process.env.MODEL ?? '';
+const BUILD = 'appyard-build';
+const APPS = 'appyard-apps';
+
+const podSecurity = { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: 'RuntimeDefault' } };
+const containerSecurity = { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } };
+const basicAuth = (access, id) => Buffer.from(`appyard:${gitToken(gitSecret, access, id)}`).toString('base64');
+const envList = (values) => Object.entries(values).map(([name, value]) => ({ name, value: String(value) }));
+const limits = (memory, cpu) => ({ requests: { memory: '64Mi', cpu: '50m' }, limits: { memory, cpu } });
+
+/** Settings every pod shares. Pods get no DNS, because DNS lookups can carry data out. */
+async function sharedSpec(services) {
+  const hostAliases = await Promise.all(services.map(async (name) => ({ ip: (await lookup(name)).address, hostnames: [name] })));
+  return {
+    automountServiceAccountToken: false,
+    enableServiceLinks: false,
+    dnsPolicy: 'None',
+    dnsConfig: { nameservers: ['127.0.0.1'] },
+    hostAliases,
+    securityContext: podSecurity,
+  };
+}
+
+/** The first step of every pod. FORBIDDEN is the Kubernetes API, which no build or app may reach. */
+async function waitForRules(allowed = []) {
+  return {
+    name: 'wait-for-rules',
+    image: 'appyard-server:local', imagePullPolicy: 'Never',
+    command: ['node', '/srv/pipeline/wait-for-rules.mjs'],
+    env: envList({ FORBIDDEN: `${(await lookup('kubernetes.default.svc')).address}:443`, ALLOWED: allowed.join() }),
+    resources: { requests: { memory: '32Mi', cpu: '10m' }, limits: { memory: '128Mi', cpu: '1' } },
+    securityContext: containerSecurity,
+  };
+}
+
+/** Runs a pod to its end. Returns { ok, reason, output }. */
+async function runPod(pod, onLine) {
+  const { namespace, name } = pod.metadata;
+  await remove('Pod', namespace, name);
+  await kube('POST', pathOf('Pod', namespace), pod);
+  try {
+    let current;
+    let followed = false;
+    for (;;) {
+      current = await kube('GET', pathOf('Pod', namespace, name));
+      if (!current) return { ok: false, reason: 'Cancelled', output: '' };
+      const { phase } = current.status;
+      if (onLine && !followed && phase !== 'Pending') {
+        followed = true;
+        for await (const line of createInterface({ input: await logStream(namespace, name) })) onLine(line);
+        continue;
+      }
+      if (phase === 'Succeeded') return { ok: true };
+      if (phase === 'Failed') break;
+      await sleep(500);
+    }
+    const statuses = [...(current.status.initContainerStatuses ?? []), ...(current.status.containerStatuses ?? [])];
+    const failed = statuses.find((s) => s.state.terminated?.exitCode);
+    const output = failed ? await logTail(namespace, name, `&container=${failed.name}`) : '';
+    const reason = current.status.reason === 'DeadlineExceeded' ? 'It took too long and was stopped'
+      : failed?.state.terminated.reason === 'OOMKilled' ? 'It ran out of memory' : '';
+    return { ok: false, reason, output };
+  } finally {
+    await remove('Pod', namespace, name);
+  }
+}
+
+export const cancelAgent = (id) => remove('Pod', BUILD, `agent-${id}`);
+
+/** The agent clones the repository, does the work, and pushes. That push is all that comes out. */
+export async function runAgent(id, prompt, onLine) {
+  return runPod({
+    apiVersion: 'v1', kind: 'Pod',
+    metadata: { namespace: BUILD, name: `agent-${id}`, labels: { 'appyard/role': 'agent' } },
+    spec: {
+      ...await sharedSpec(['git', 'modelproxy', 'egress']),
+      restartPolicy: 'Never',
+      activeDeadlineSeconds: buildMinutes * 60,
+      initContainers: [await waitForRules(['git:8080', 'modelproxy:8787', 'egress:3128'])],
+      containers: [{
+        name: 'agent',
+        image: 'appyard-agent:local', imagePullPolicy: 'Never',
+        env: envList({ APP_ID: id, PROMPT: prompt, MODEL: model, GIT_AUTH: basicAuth('write', id) }),
+        resources: limits(buildMemory, '2'),
+        securityContext: containerSecurity,
+        volumeMounts: [{ name: 'home', mountPath: '/home/node' }, { name: 'tmp', mountPath: '/tmp' }],
+      }],
+      volumes: [{ name: 'home', emptyDir: { sizeLimit: '3Gi' } }, { name: 'tmp', emptyDir: { sizeLimit: '1Gi' } }],
+    },
+  }, onLine);
+}
+
+/** Turns one commit into an image in the registry. */
+export async function runPipeline(id, commit) {
+  const step = (name, script, extra = {}) => ({
+    name,
+    image: 'appyard-server:local', imagePullPolicy: 'Never',
+    command: [`/srv/pipeline/${script}`],
+    env: envList({ APP_ID: id, COMMIT: commit, HOME: '/tmp', ...extra }),
+    resources: limits('1Gi', '2'),
+    securityContext: containerSecurity,
+    volumeMounts: [{ name: 'work', mountPath: '/work' }, { name: 'tmp', mountPath: '/tmp' }],
+  });
+  return runPod({
+    apiVersion: 'v1', kind: 'Pod',
+    metadata: { namespace: BUILD, name: `pipeline-${id}`, labels: { 'appyard/role': 'pipeline' } },
+    spec: {
+      ...await sharedSpec(['git', 'registry', 'egress']),
+      restartPolicy: 'Never',
+      activeDeadlineSeconds: 600,
+      initContainers: [await waitForRules(['git:8080', 'registry:5000', 'egress:3128']), step('package', 'package.sh', { GIT_AUTH: basicAuth('read', id) })],
+      containers: [step('publish', 'publish.sh')],
+      volumes: [{ name: 'work', emptyDir: { sizeLimit: '1Gi' } }, { name: 'tmp', emptyDir: { sizeLimit: '1Gi' } }],
+    },
+  });
+}
+
+const deployment = (id, commit, firstStep) => ({
+  apiVersion: 'apps/v1', kind: 'Deployment',
+  metadata: { namespace: APPS, name: `app-${id}` },
+  spec: {
+    replicas: 1,
+    revisionHistoryLimit: 1,
+    // The old version keeps answering until the new one is ready.
+    strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
+    selector: { matchLabels: { 'appyard/app': id } },
+    template: {
+      metadata: { labels: { 'appyard/app': id, 'appyard/commit': commit } },
+      spec: {
+        automountServiceAccountToken: false,
+        enableServiceLinks: false,
+        dnsPolicy: 'None',
+        dnsConfig: { nameservers: ['127.0.0.1'] },
+        securityContext: podSecurity,
+        terminationGracePeriodSeconds: 5,
+        initContainers: [firstStep],
+        containers: [{
+          name: 'app',
+          // The node pulls through the registry's NodePort, so this address is the same on every machine.
+          image: `localhost:30500/app-${id}:${commit}`,
+          env: envList({ PORT: 3000, DATA_DIR: '/data' }),
+          ports: [{ containerPort: 3000 }],
+          resources: { requests: { memory: '32Mi', cpu: '10m' }, limits: { memory: appMemory, cpu: '1' } },
+          securityContext: containerSecurity,
+          readinessProbe: { httpGet: { path: '/', port: 3000 }, periodSeconds: 2, timeoutSeconds: 3 },
+          volumeMounts: [{ name: 'data', mountPath: '/data' }, { name: 'tmp', mountPath: '/tmp' }],
+        }],
+        volumes: [
+          { name: 'data', persistentVolumeClaim: { claimName: `app-${id}` } },
+          { name: 'tmp', emptyDir: { sizeLimit: '64Mi' } },
+        ],
+      },
+    },
+  },
+});
+
+async function podsOf(id) {
+  const { items } = await kube('GET', `${pathOf('Pod', APPS)}?labelSelector=${encodeURIComponent(`appyard/app=${id}`)}`);
+  return items.sort((a, b) => b.metadata.creationTimestamp.localeCompare(a.metadata.creationTimestamp));
+}
+
+/** Runs the commit's image. If it does not become ready, puts the previous version back and returns its output. */
+export async function release(id, commit, previousCommit) {
+  await apply({
+    apiVersion: 'v1', kind: 'PersistentVolumeClaim', metadata: { namespace: APPS, name: `app-${id}` },
+    spec: { storageClassName: 'appyard', accessModes: ['ReadWriteOnce'], resources: { requests: { storage: '1Gi' } } },
+  });
+  await apply({
+    apiVersion: 'v1', kind: 'Service', metadata: { namespace: APPS, name: `app-${id}` },
+    spec: { selector: { 'appyard/app': id }, ports: [{ port: 3000 }] },
+  });
+  const firstStep = await waitForRules();
+  await apply(deployment(id, commit, firstStep));
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    const { metadata, spec, status } = await kube('GET', pathOf('Deployment', APPS, `app-${id}`));
+    const settled = status.observedGeneration >= metadata.generation && status.updatedReplicas === spec.replicas;
+    if (settled && status.availableReplicas === spec.replicas && status.replicas === spec.replicas) return { ok: true };
+    const [newest] = await podsOf(id);
+    if (newest?.metadata.labels['appyard/commit'] === commit && newest.status.containerStatuses?.[0].restartCount >= 2) break;
+    await sleep(1000);
+  }
+  const newest = (await podsOf(id)).find((pod) => pod.metadata.labels['appyard/commit'] === commit);
+  const container = newest?.status.containerStatuses?.[0];
+  const output = newest && (await logTail(APPS, newest.metadata.name) || await logTail(APPS, newest.metadata.name, '&previous=true'));
+  if (previousCommit) await apply(deployment(id, previousCommit, firstStep));
+  else await remove('Deployment', APPS, `app-${id}`);
+  return { ok: false, output: output || container?.state.waiting?.message || 'The app did not answer GET / on port 3000' };
+}
+
+export async function listApps() {
+  const { items } = await kube('GET', pathOf('Deployment', APPS));
+  // Memory figures are extra: Kubernetes needs a minute after starting before it has them.
+  const metrics = await kube('GET', `/apis/metrics.k8s.io/v1beta1/namespaces/${APPS}/pods`).catch(() => null);
+  const memory = {};
+  for (const pod of metrics?.items ?? []) {
+    memory[pod.metadata.labels?.['appyard/app']] = `${Math.round(parseInt(pod.containers[0]?.usage.memory ?? '0', 10) / 1024)} MB`;
+  }
+  return Object.fromEntries(items.map(({ metadata, spec, status }) => {
+    const id = metadata.name.slice('app-'.length);
+    const state = spec.replicas === 0 ? 'stopped' : status.availableReplicas ? 'running' : 'starting';
+    return [id, { state, memory: state === 'running' ? memory[id] : undefined }];
+  }));
+}
+
+export const setRunning = (id, on) =>
+  kube('PATCH', pathOf('Deployment', APPS, `app-${id}`), { spec: { replicas: on ? 1 : 0 } }, 'application/merge-patch+json');
+
+export async function appOutput(id) {
+  const [pod] = await podsOf(id);
+  return pod ? logTail(APPS, pod.metadata.name) : '';
+}
+
+export async function removeApp(id) {
+  await remove('Deployment', APPS, `app-${id}`);
+  await remove('Service', APPS, `app-${id}`);
+  await remove('PersistentVolumeClaim', APPS, `app-${id}`);
+}
