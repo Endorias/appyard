@@ -9,6 +9,7 @@ const internal = env('INTERNAL_TOKEN');
 const appMemory = { small: env('APP_MEMORY', '256Mi'), medium: env('APP_MEMORY_MEDIUM', '512Mi'), large: env('APP_MEMORY_LARGE', '1Gi') };
 const buildMemory = env('BUILD_MEMORY', '2Gi');
 const buildMinutes = Number(env('BUILD_MINUTES', '20'));
+const timeZone = env('TIME_ZONE', 'UTC');
 const model = process.env.MODEL ?? '';
 const BUILD = 'appyard-build';
 const APPS = 'appyard-apps';
@@ -167,7 +168,7 @@ const deployment = (id, version, { firstStep, variables, hostAliases }, replicas
           name: 'app',
           // The node pulls through the registry's NodePort, so this address is the same on every machine.
           image: `localhost:30500/app-${id}:${version.commit}`,
-          env: envList({ PORT: 3000, DATA_DIR: '/data', ...variables }),
+          env: envList({ PORT: 3000, DATA_DIR: '/data', TZ: timeZone, ...variables }),
           ports: [{ containerPort: 3000 }],
           resources: { requests: { memory: '32Mi', cpu: '10m' }, limits: { memory: appMemory[version.settings.size], cpu: '1' } },
           securityContext: containerSecurity,
@@ -241,6 +242,10 @@ export async function isStopped(id) {
 
 /** Prepares a stopped app for its next start. */
 export const prepareStopped = async (id, version) => apply(deployment(id, version, await internetAccess(id, version.settings), 0));
+
+/** Gives an app from before this setting, or from another time zone, the present one. Changes nothing if it has it. */
+export const setTimeZone = (id) => kube('PATCH', pathOf('Deployment', APPS, `app-${id}`),
+  { spec: { template: { spec: { containers: [{ name: 'app', env: [{ name: 'TZ', value: timeZone }] }] } } } }, 'application/strategic-merge-patch+json');
 
 export const setRunning = (id, on) =>
   kube('PATCH', pathOf('Deployment', APPS, `app-${id}`), { spec: { replicas: on ? 1 : 0 } }, 'application/merge-patch+json');

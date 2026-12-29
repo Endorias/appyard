@@ -146,7 +146,8 @@ Good to know:
 
 - Your apps work while your computer is on and Docker Desktop is open.
 - The links work only on your own computer. Sending one to a friend does not work.
-- An app can use the internet only if you allowed it, and only the services you agreed to.
+- An app can use the internet only if you allowed it, and only the services you agreed to. Pictures, videos and maps from other websites
+  don't show inside an app. Links to other websites work.
 - Without a password, everyone who uses your computer can open your apps. The password keeps people out of the app. It does not
   lock the files on your computer, and Claude can still look at the app when you ask it for help.
 
@@ -173,6 +174,7 @@ your home folder.
 | Claude writes code but does not make an app | Write "Use Appyard to create it". If Claude doesn't know Appyard, quit Claude Desktop completely, open it again and start a new chat |
 | The link does not open in Safari on a Mac | Use Chrome or Firefox. Safari needs macOS 26 or newer for these links |
 | Claude says that Docker is set to Windows containers | Right-click the Docker icon next to the clock, choose "Switch to Linux containers", and write "try again" |
+| Claude says that another program uses a port | Close other programs you started, or restart the computer. Open Docker Desktop and write "try again" |
 | The app asks for a password that you forgot | Ask Claude: "Let me choose a new password for my shopping list" |
 | The link worked before but not now | Open Docker Desktop, wait a minute, and ask Claude to "check my app" |
 | The setup did not work | Write "try again" once. If it fails again, copy what Claude says and send it to the person who gave you Appyard |

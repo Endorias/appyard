@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { appsWithBackups, backUp, backupFolder, backupProblem, backupsOf, backUpWhenRunning, restore, startSweeping } from './backups.mjs';
+import { appsWithBackups, backUp, backupFolder, backupProblem, backupsOf, backUpWhenRunning, forgetProblem, restore, startSweeping } from './backups.mjs';
 import { api, isLocal, Notice, PATIENCE_MS, sleep, visit } from './client.mjs';
 import { version } from './local.mjs';
 import { describe, setupQuestions } from './questions.mjs';
@@ -14,9 +14,10 @@ const rules = `Rules for an app's files:
 - Node.js 24. Put the entry point in server.js (CommonJS) or server.mjs. For a page with no server code, index.html alone is enough.
 - Listen on process.env.PORT on 0.0.0.0. "GET /" must answer with a status below 400. It is also the health check and runs every few seconds, so it must not change data.
 - Save anything that must survive a restart in the folder process.env.DATA_DIR. All other files are read-only while the app runs, except /tmp. For a database use the built-in node:sqlite, opened with new DatabaseSync(file, { timeout: 5000 }), because during an update the old and the new version run side by side for a moment.
-- The app has no internet access, except to the addresses in its settings that the person agreed to. Its server code reaches those with fetch() or node:https, over https only, and must handle an address that does not answer. Its pages must not use the internet at all: no CDN links, web fonts or outside APIs. Put everything in the files, and let the page ask the app's own server for the rest. If the request needs an address that is not allowed, say plainly what will not work.
+- The app has no internet access, except to the addresses in its settings that the person agreed to. Its server code reaches those with fetch() or node:https, over https only, and must handle an address that does not answer. Its pages cannot use the internet at all, also not those addresses: the browser blocks CDN links, web fonts, embedded videos, and pictures or data from other sites. Links that open another site work. Put everything in the files, and let the page ask the app's own server for the rest. If the request needs an address that is not allowed, say plainly what will not work.
 - If an outside service needs a key or password, prefer one that needs none. Otherwise give the app a page where the person enters it, keep it in DATA_DIR, never show it again, and suggest a password for the app. Never ask for a key in the chat.
 - Prefer no npm packages. If one is needed, list it in package.json. Install scripts do not run, so packages with native code fail. There is no build step: send files that run as they are.
+- The server runs in the person's time zone. For "today", use the local parts of a Date, such as getDate(), and in SQLite 'localtime'. Never cut the day out of toISOString(), which is in UTC and can be a day off.
 - Later changes must keep the data in DATA_DIR readable: people have entered it.
 - Treat what visitors send as untrusted.`;
 
@@ -292,6 +293,7 @@ tool('delete_app', 'Delete an app',
     const saved = isLocal && !without_backup
       && await finish(`delete ${app_id}`, () => backUp(app_id, 'Before deleting'), deadline - 5000, 'The app is getting a last backup. Nothing was deleted yet.');
     await api('DELETE', `projects/${app_id}`);
+    forgetProblem(app_id);
     const { length } = isLocal ? await backupsOf(app_id) : [];
     if (!length) return 'The app and its data are deleted.';
     return `The app and its data are deleted from Appyard. ${saved ? `Its last backup is "${saved.name}", and restore_app can bring it back.` : 'Older backups are kept.'} To remove it for good, the person can delete the folder "${join(backupFolder, app_id)}".`;

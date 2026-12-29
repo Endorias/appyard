@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { env, internetToken, partToken, readJson, sameSecret, sendJson, SOURCE_LIMIT, validId } from './lib.mjs';
-import { appOutput, cancelAgent, clearForRestore, isStopped, listApps, prepareStopped, release, removeApp, runAgent, runPipeline, samePod, setRunning } from './deploy.mjs';
+import { appOutput, cancelAgent, clearForRestore, isStopped, listApps, prepareStopped, release, removeApp, runAgent, runPipeline, samePod, setRunning, setTimeZone } from './deploy.mjs';
 import { answerDoor, choose, door, mayReach, passFor, resetPassword, settingsOf, setupPath } from './settings.mjs';
 import { sleep } from './kube.mjs';
 
@@ -492,6 +492,7 @@ http.createServer(async (req, res) => {
 for (;;) {
   try {
     await restoreMissingApps();
+    for (const { id } of Object.values(projects)) await setTimeZone(id);
     break;
   } catch (error) {
     console.log(`Not restoring apps yet: ${error.message}`);

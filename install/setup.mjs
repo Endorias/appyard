@@ -56,6 +56,17 @@ export function docker(args, { env, cwd, input, timeout } = {}) {
   });
 }
 
+/** Explains in plain words that Appyard cannot get its ports, or returns null for any other problem. */
+export function portProblem(errors) {
+  const port = errors.match(/\b808[01]\b/)?.[0];
+  if (!port) return null;
+  if (/forbidden by its access permissions/i.test(errors)) {
+    return `Windows does not let Appyard use port ${port}. Restart the computer, open Docker Desktop, and then ask again.`;
+  }
+  if (!/address already in use|port is already allocated|only one usage of each socket address|ports are not available/i.test(errors)) return null;
+  return `Another program on this computer already uses port ${port}, and Appyard needs it. Close that program, or restart the computer if you don't know which one it is, and then ask again.`;
+}
+
 export function readSettings(folder) {
   let text = '';
   try { text = readFileSync(join(folder, '.env'), 'utf8'); } catch {}
@@ -83,7 +94,7 @@ export async function setup({ folder, apiKey = '', onStep = () => {} }) {
   const env = dockerEnv();
   const run = async (args, options) => {
     const result = await docker(args, { env, cwd: folder, ...options });
-    if (result.code) throw new Error(`docker ${args.slice(0, 5).join(' ')}:\n${(result.errors || result.output).split('\n').slice(-12).join('\n')}`);
+    if (result.code) throw new Error(portProblem(result.errors) ?? `docker ${args.slice(0, 5).join(' ')}:\n${(result.errors || result.output).split('\n').slice(-12).join('\n')}`);
     return result.output;
   };
   const kubectl = (args, options) => run(['exec', '-i', 'appyard-k3s', 'kubectl', ...args], options);
@@ -137,6 +148,7 @@ export async function setup({ folder, apiKey = '', onStep = () => {} }) {
     { apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'appyard', labels: { 'pod-security.kubernetes.io/enforce': 'restricted' } } },
     object('ConfigMap', 'settings', {
       AGENT_ENABLED: String(agent),
+      TIME_ZONE: settings.TIME_ZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
       ...pick(['MODEL', 'MODEL_BASE_URL', 'APP_MEMORY', 'APP_MEMORY_MEDIUM', 'APP_MEMORY_LARGE', 'BUILD_MEMORY', 'BUILD_MINUTES', 'MAX_BUILDS', 'ALLOWED_HOSTS', 'APPS_DOMAIN', 'APP_URL', 'SECURE_COOKIES']),
     }),
     object('Secret', 'model', pick(['ANTHROPIC_API_KEY'])),

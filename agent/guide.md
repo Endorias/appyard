@@ -11,6 +11,9 @@ Rules for the app:
   else is read-only while the app runs, except /tmp. For a database use the built-in `node:sqlite`.
 - The running app has no internet access, unless its owner allowed some addresses in Claude Desktop. Bundle fonts, scripts and images with the app, and do not call
   outside APIs. If the request needs one, build what you can and say plainly what will not work.
+- The app's pages cannot load anything from other sites, because the browser blocks it. Links to other sites work.
+- The app runs in its owner's time zone. For "today", use the local parts of a Date, such as `getDate()`, and in
+  SQLite `'localtime'`. Never cut the day out of `toISOString()`, which is in UTC and can be a day off.
 - Prefer no dependencies. If you need some, list them in `package.json`. Install scripts do not run, so
   avoid packages with native code. There is no build step after you finish: commit any built files.
 - `process.env.DATA_DIR` holds real data that people have entered. Later changes must keep it readable.

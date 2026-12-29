@@ -45,7 +45,7 @@ const browser = () => {
       let body = '';
       for await (const chunk of res) body += chunk;
       cookie = res.headers['set-cookie']?.[0].split(';')[0] ?? cookie;
-      done({ status: res.statusCode, body });
+      done({ status: res.statusCode, body, rules: res.headers['content-security-policy'] });
     });
     req.on('error', fail);
     req.end(form && String(new URLSearchParams(form)));
@@ -59,9 +59,11 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 const byModule = (host) => new Promise((done) => https.get('https://' + host, (res) => { res.resume(); done(res.statusCode); }).on('error', () => done('refused')));
 const byFetch = (host) => fetch('https://' + host).then((res) => res.status, () => 'refused');
 http.createServer(async (req, res) => {
+  if (req.url === '/zone') return res.end('zone ' + Intl.DateTimeFormat().resolvedOptions().timeZone);
   if (req.url === '/limit') return res.end('memory ' + process.constrainedMemory());
   if (req.url === '/cookie') return res.end('cookie: ' + (req.headers.cookie ?? 'none'));
   const [, how, host] = req.url.split('/');
+  res.setHeader('content-security-policy', 'img-src *');
   res.end(how ? 'result ' + await (how === 'fetch' ? byFetch : byModule)(host) : 'secret page');
 }).listen(process.env.PORT);
 `;
@@ -147,6 +149,7 @@ try {
     assert.match(await check(`/${how}/example.org`), /result refused/);
   }
   assert.match(await check('/limit'), /memory 536870912/);
+  assert((await check('/zone')).includes(`zone ${process.env.SMOKE_ZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone}\n`));
   const home = new URL('/', link).href;
   const form = new URL('/.appyard/password', link).href;
   const key = new URL(link).searchParams.get('key');
@@ -157,7 +160,10 @@ try {
   assert.match((await owner(link)).body, /Choose a password/);
   assert.equal((await owner(form, { form: { password: 'short', key } })).status, 401);
   assert.equal((await owner(form, { form: { password: 'long enough', key } })).status, 303);
-  assert.match((await owner(home)).body, /secret page/);
+  const opened = await owner(home);
+  assert.match(opened.body, /secret page/);
+  // The browser follows both rules, so the app cannot loosen the one that keeps its pages off the internet.
+  assert.match(opened.rules, /^img-src \*, default-src 'self' /);
   assert.match((await owner(new URL('/cookie', link).href)).body, /cookie: none/);
   assert.equal((await stranger(form, { form: { password: 'stranger1', key } })).status, 401);
   assert.doesNotMatch((await stranger(home)).body, /secret page/);

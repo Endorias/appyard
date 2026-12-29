@@ -113,7 +113,8 @@ async function run(args, files) {
 let queue = Promise.resolve();
 /** One at a time, so that backups never compete with each other for the computer. */
 const inTurn = (work) => (queue = queue.then(work, work));
-let problem = '';
+/** Apps whose last backup failed: id -> { title, message, at }. */
+const problems = new Map();
 const checked = new Map();
 
 async function save(id, reason) {
@@ -133,9 +134,9 @@ async function save(id, reason) {
       '--user', '1000:1000', '-e', `ABOUT=${JSON.stringify(about)}`, '-e', `LAST=${last && sameSettings(last) ? `${last.commit}:${last.data}` : ''}`,
       ...mount(`appyard-apps/app-${id}`, '/data'), ...mount(`appyard/git/${id}.git`, '/repository', ',readonly'),
     ], ['node', 'backup.mjs', 'save']), { output: partial });
+    if (code && code !== UNCHANGED) throw new Error(errors || `Docker stopped with code ${code}`);
     checked.set(id, Date.now());
     if (code === UNCHANGED) return last;
-    if (code) throw new Error(errors || `Docker stopped with code ${code}`);
     const file = await open(partial, 'r+');
     try { await file.sync(); } finally { await file.close(); }
     const saved = await readAbout(partial);
@@ -158,21 +159,29 @@ export function backUp(id, reason) {
   return inTurn(async () => {
     try {
       const saved = await save(id, reason);
-      problem = '';
+      problems.delete(id);
       return saved;
     } catch (error) {
       if (error.waiting) throw error; // Appyard itself is still starting.
       // An app that was deleted in the meantime is not a problem.
       const apps = await api('GET', 'projects').catch(() => null);
-      if (apps && !apps.some((app) => app.id === id)) return null;
-      problem = error.message;
+      const app = apps?.find((one) => one.id === id);
+      if (apps && !app) {
+        problems.delete(id);
+        return null;
+      }
+      problems.set(id, { title: app?.title ?? id, message: error.message, at: Date.now() });
       throw new Notice(`The backup did not work: ${error.message}`);
     }
   });
 }
 
-/** A line for the person when the last automatic backup failed. */
-export const backupProblem = () => (problem ? `\nTell the person: the last automatic backup did not work. ${problem}` : '');
+/** A line for the person for each app whose last backup failed. It stays until a backup of that same app works. */
+export const backupProblem = () => [...problems.values()]
+  .map(({ title, message }) => `\nTell the person: the last backup of "${title}" did not work. ${message}`).join('');
+
+/** For an app that is deleted. */
+export const forgetProblem = (id) => problems.delete(id);
 
 const busy = (app) => ['queued', 'building', 'deploying', 'restoring'].includes(app.status);
 
@@ -194,9 +203,13 @@ export async function backUpWhenRunning(id, reason) {
 /** Saves versions that came about in another way, and the data that people entered as often as they chose. */
 async function sweep() {
   if (!(await reachable())) return;
-  for (const app of await api('GET', 'projects')) {
+  const apps = await api('GET', 'projects');
+  for (const id of problems.keys()) if (!apps.some((app) => app.id === id)) problems.delete(id);
+  for (const app of apps) {
     if (busy(app) || !app.commit) continue;
     const [last] = await backupsOf(app.id);
+    // Claude Desktop can run this extension twice, and the other one may have made the backup.
+    if (last && Date.parse(last.savedAt) > problems.get(app.id)?.at) problems.delete(app.id);
     const newVersion = last?.commit !== app.commit;
     if (!newVersion && Date.now() - Math.max(Date.parse(last.savedAt), checked.get(app.id) ?? 0) < planOf(app).every) continue;
     await backUp(app.id, newVersion ? 'This version' : planOf(app).label).catch((error) => console.error(error.message));

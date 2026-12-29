@@ -35,6 +35,12 @@ async function doorOf(id, req) {
   }
 }
 
+// An app's page runs in the visitor's browser, outside the container, so the browser has to keep it off the internet.
+// The page can do anything with its own app, but it cannot load from or send to another site. Links still work.
+const PAGE_RULES = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'self'; base-uri 'self'";
+/** Adds the rules to those of the app itself. A browser follows both, so an app cannot loosen them. */
+const withRules = (headers) => ({ ...headers, 'content-security-policy': [headers['content-security-policy'], PAGE_RULES].filter(Boolean).join(', ') });
+
 const escape = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function showPage(res, status, { title, text, key, button, problem }) {
@@ -116,7 +122,7 @@ async function handle(req, res) {
   if (res.destroyed) return;
   const upstream = forward(req, id);
   upstream.on('response', (reply) => {
-    res.writeHead(reply.statusCode, reply.headers);
+    res.writeHead(reply.statusCode, withRules(reply.headers));
     reply.pipe(res);
   });
   upstream.on('error', () => {

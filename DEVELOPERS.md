@@ -114,7 +114,10 @@ Know these limits:
 - The `appyard-k3s` container is privileged, because it runs Kubernetes. On a server, use a machine that does nothing else.
 - Everyone who has the password can see, change and delete every app. There are no separate accounts yet.
 - Anyone who can reach an app's address can open it, unless it has a password. All visitors of an app share one password.
-- The internet rules are for the app's server. A page that is open in a browser can still load things from the internet, like any website.
+- An app's page cannot load from or send to other sites, not even the allowed ones: the gateway adds a Content-Security-Policy that the
+  app cannot loosen. It does not stop a link or redirect to another site.
+- Apps run in the time zone of the computer that ran the setup, or `TIME_ZONE` in `.env`. After moving to another time zone, run the
+  setup again.
 - There is no separate safe place yet for the keys of outside services. An app keeps them with its other data, so they are also in its backups.
 - Apps are Node.js or plain web pages.
 - Images of old versions are not cleaned up yet.

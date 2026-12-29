@@ -20,5 +20,5 @@ if node -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)' 2>/
 fi
 docker build -q -t appyard-setup install >/dev/null
 # The folder keeps its own path inside the container, because Docker remembers it as Appyard's folder.
-exec docker run --rm -e ANTHROPIC_API_KEY -e BUILD_BASE -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:$PWD" -w "$PWD" \
+exec docker run --rm -e ANTHROPIC_API_KEY -e BUILD_BASE -e TZ="$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')" -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:$PWD" -w "$PWD" \
   appyard-setup node install/run.mjs

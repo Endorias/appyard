@@ -5,13 +5,14 @@ import { cp, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docker as runDocker, dockerEnv, readSettings, serverBuild, setup } from '../../install/setup.mjs';
+import { docker as runDocker, dockerEnv, portProblem, readSettings, serverBuild, setup } from '../../install/setup.mjs';
 
 const home = join(homedir(), '.appyard');
 const source = fileURLToPath(new URL('../appyard', import.meta.url));
 const progressFile = join(home, 'setup.json');
 export const version = JSON.parse(readFileSync(join(source, 'server/package.json'), 'utf8')).version;
-export const localUrl = 'http://localhost:8080';
+// Not "localhost", which can also lead to another program that listens on the IPv6 address.
+export const localUrl = 'http://127.0.0.1:8080';
 
 export const env = dockerEnv();
 const docker = (args, options) => runDocker(args, { env, timeout: 20_000, ...options });
@@ -113,7 +114,9 @@ export async function prepare(probe) {
   if (own && (step || retry)) return beginSetup();
 
   if (running && running !== 'true') {
-    await docker(['start', 'appyard-k3s']);
+    const started = await docker(['start', 'appyard-k3s']);
+    // Without this, a port that is taken would look like an Appyard that keeps starting.
+    if (started.code && started.errors) return { stop: portProblem(started.errors) ?? `Appyard could not start. The error was:\n${started.errors}` };
     restartedAt = Date.now();
     return { wait: 'Appyard is starting.' };
   }
