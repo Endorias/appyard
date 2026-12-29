@@ -22,7 +22,7 @@ The extension sets up Appyard on the computer by itself, in `~/.appyard`. Removi
 ### Backups
 
 The extension also saves the apps to `~/Appyard backups/APP-ID/`, before and after every change, before deleting or restoring an app,
-and once a day while it runs. Each backup is one `.tar.gz` with `app.json`, `code/`, `data/` and `history.bundle` (the app's Git
+and once a day while it runs, or every hour or week if that was chosen for the app. Each backup is one `.tar.gz` with `app.json`, `code/`, `data/` and `history.bundle` (the app's Git
 history). Unpacking one by hand works without Appyard.
 
 - Copying happens in a short-lived container without a network, which reaches only that one app's folder (`server/backup.mjs`).
@@ -30,6 +30,23 @@ history). Unpacking one by hand works without Appyard.
 - SQLite databases are copied so that the copy is consistent, also while the app writes to them.
 - This is only for an Appyard on the same computer. On a server, use `move.sh pack` for now.
 - Deleting an app on Appyard's own page does not make a last backup.
+
+### Settings of an app
+
+`setup_questions` gives Claude the questions to ask before it calls `create_app`, and `change_app_settings` changes the answers later.
+The questions are in `desktop/src/questions.mjs`, and `server/settings.mjs` checks the answers.
+
+- **Why Claude asks, and not the extension:** MCP has forms for this (elicitation), but in December 2026 Claude Desktop does not show
+  them [for extensions](https://github.com/anthropics/claude-code/issues/114333). Claude uses clickable answers if it has a tool for
+  that, and a numbered list otherwise.
+- **Internet:** the app's pod gets a network rule to the way out (`server/egress.mjs`, port 3129) and `HTTPS_PROXY`. For every
+  connection, the way out asks the studio whether this app may reach that address, so taking an address away works at once. It allows
+  only HTTPS on port 443, over IPv4, and refuses names that point to a private address. `fetch` and `node:https` use the proxy by
+  themselves.
+- **Size:** `APP_MEMORY`, `APP_MEMORY_MEDIUM` and `APP_MEMORY_LARGE` in `.env`.
+- **Password:** the gateway asks the studio before it lets a visitor through. The person chooses the password at the link that Claude
+  gives. Appyard keeps only a hash. Backups contain the settings but not the password, so a deleted app that comes back asks for a new one.
+- Apps made on Appyard's own page get the defaults.
 
 ### Changing the extension
 
@@ -81,12 +98,12 @@ All of this runs in one small Kubernetes ([k3s](https://k3s.io)), which itself r
 | | Agent's pod | Finished app |
 |---|---|---|
 | Your API key | No. A proxy outside the pod adds it | No |
-| Internet | Only the npm registry and the model | None |
+| Internet | Only the npm registry and the model | None, or only the addresses its owner allowed |
 | Other apps, your computer, Kubernetes | Blocked | Blocked |
 | Files | Its own Git repository | Its own `/data` folder |
 | Rights | Normal user, no special rights | Normal user, no special rights, read-only files |
 
-Each app may use up to 256 MB of memory and each build up to 2 GB. Change this in `.env`.
+Each app may use up to 256 MB of memory (512 MB or 1 GB if chosen) and each build up to 2 GB. Change this in `.env`.
 
 Know these limits:
 
@@ -96,8 +113,9 @@ Know these limits:
   anonymous users.
 - The `appyard-k3s` container is privileged, because it runs Kubernetes. On a server, use a machine that does nothing else.
 - Everyone who has the password can see, change and delete every app. There are no separate accounts yet.
-- Anyone who can reach an app's address can open it.
-- Apps cannot call outside services, such as a weather API.
+- Anyone who can reach an app's address can open it, unless it has a password. All visitors of an app share one password.
+- The internet rules are for the app's server. A page that is open in a browser can still load things from the internet, like any website.
+- There is no separate safe place yet for the keys of outside services. An app keeps them with its other data, so they are also in its backups.
 - Apps are Node.js or plain web pages.
 - Images of old versions are not cleaned up yet.
 
@@ -143,7 +161,8 @@ of another model. To use a different coding agent, replace the `claude` command 
 | `server/deploy.mjs`, `kube.mjs` | The pods for the agent, the pipeline and the apps |
 | `server/git.mjs`, `hooks/` | Git, and the hook that starts the pipeline |
 | `server/pipeline/` | Install, package, publish |
-| `server/modelproxy.mjs`, `egress.mjs`, `gateway.mjs` | Key proxy, npm-only way out, front door for apps |
+| `server/modelproxy.mjs`, `egress.mjs`, `gateway.mjs` | Key proxy, way out to allowed addresses, front door for apps |
+| `server/settings.mjs` | What can be chosen for each app, and its password |
 | `server/files.mjs` | Commits the files that come from Claude Desktop |
 | `install/` | The setup that `setup.sh` and the extension share |
 | `desktop/` | The Claude Desktop extension |

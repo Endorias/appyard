@@ -5,8 +5,9 @@ import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
-import { env, readJson, sameSecret, sendJson, SOURCE_LIMIT, validId } from './lib.mjs';
-import { appOutput, cancelAgent, clearForRestore, listApps, release, removeApp, runAgent, runPipeline, setRunning } from './deploy.mjs';
+import { env, internetToken, partToken, readJson, sameSecret, sendJson, SOURCE_LIMIT, validId } from './lib.mjs';
+import { appOutput, cancelAgent, clearForRestore, isStopped, listApps, prepareStopped, release, removeApp, runAgent, runPipeline, samePod, setRunning } from './deploy.mjs';
+import { answerDoor, choose, door, mayReach, passFor, resetPassword, settingsOf, setupPath } from './settings.mjs';
 import { sleep } from './kube.mjs';
 
 const password = env('STUDIO_PASSWORD');
@@ -90,7 +91,8 @@ async function runCommit(project, commit) {
   const packaged = await runPipeline(project.id, commit);
   if (!packaged.ok) return [packaged.reason, packaged.output].filter(Boolean).join('\n') || 'Packaging failed';
   log(project, 'step', 'Starting the app in its own pod');
-  const released = await release(project.id, commit, project.commit);
+  const settings = settingsOf(project);
+  const released = await release(project.id, { commit, settings }, project.commit && { commit: project.commit, settings });
   if (!released.ok) return released.output;
   project.commit = commit;
   return null;
@@ -140,6 +142,36 @@ const deployCommit = (project, commit) => track(project, async () => {
   if (problem) throw new Error(`The app did not start:\n${problem}`);
   return 'Your app is running';
 });
+
+/** Changes what was chosen for an app. Only the size and turning internet on or off take a restart. */
+async function changeSettings(project, { newPassword, ...given }) {
+  const before = settingsOf(project);
+  const settings = choose(before, given);
+  if (newPassword && !settings.password) throw Object.assign(new Error('This app has no password'), { status: 400 });
+  // First, so that an app never runs without the password that was just asked for.
+  if (settings.password && (newPassword || !before.password)) resetPassword(project);
+  if (!settings.password) delete project.lock;
+  project.settings = settings;
+  log(project, 'user', 'Changed the settings');
+  // After a change that was cut off, the app may still run the old way.
+  if (!project.commit || (samePod(before, settings) && project.status !== 'failed')) return void await save();
+
+  const version = { commit: project.commit, settings };
+  project.status = 'queued';
+  project.cancelled = false;
+  await save();
+  track(project, async () => {
+    if (await isStopped(project.id)) {
+      await prepareStopped(project.id, version);
+      return 'The settings are changed. The app is still stopped';
+    }
+    project.status = 'deploying';
+    const released = await release(project.id, version, { commit: project.commit, settings: before });
+    if (released.ok) return 'Your app is running';
+    project.settings = { ...settings, size: before.size, internet: before.internet };
+    throw new Error(`The app did not start with the new settings, so its old size and internet access are back:\n${released.output}`);
+  });
+}
 
 /** Called for every git push. During a build the build picks it up; otherwise the push starts the pipeline. */
 function pushed({ id, commit }) {
@@ -220,7 +252,9 @@ const summary = (project) => ({
   status: project.status,
   deployed: !!project.commit,
   commit: project.commit,
-  url: appUrl.replace('{id}', project.id),
+  // Until the password is chosen, the link leads to the page for that.
+  url: appUrl.replace('{id}', project.id) + setupPath(project),
+  settings: settingsOf(project),
   ...(project.status === 'failed' && { problem: project.log.findLast((line) => line.kind === 'error')?.text }),
 });
 
@@ -235,8 +269,9 @@ async function git(method, id, body) {
   return value;
 }
 
-function newProject(title, from) {
-  const project = { id: newId(from), title, status: 'queued', log: [] };
+function newProject(title, from, given) {
+  const project = { id: newId(from), title, status: 'queued', log: [], settings: choose({}, given) };
+  if (project.settings.password) resetPassword(project);
   projects[project.id] = project;
   return project;
 }
@@ -262,8 +297,13 @@ async function saveFiles(project, { files, deleted, note }) {
 }
 
 /** First half of putting back a backup: stops the app, or makes room for one that was deleted. */
-async function beginRestore(id, title) {
-  const project = Object.hasOwn(projects, id) ? projects[id] : { id, title: shortText(title, id).slice(0, 80), log: [] };
+async function beginRestore(id, { title, settings }) {
+  let project = Object.hasOwn(projects, id) ? projects[id] : null;
+  if (!project) {
+    // A deleted app gets back what was chosen for it. Its password is not in the backup, so that is chosen again.
+    project = { id, title: shortText(title, id).slice(0, 80), log: [], settings: choose({}, settings) };
+    if (project.settings.password) resetPassword(project);
+  }
   // A restore that was cut off can be started again.
   if (isBusy(project) && project.status !== 'restoring') throw Object.assign(new Error('This app is still being built'), { status: 409 });
   project.status = 'restoring';
@@ -316,7 +356,7 @@ async function api(req, res, [resource, id, action]) {
       let project;
       if (body.files) {
         const title = shortText(body.title, 'New app').split('\n')[0].slice(0, 80);
-        project = newProject(title, title);
+        project = newProject(title, title, body.settings);
         try {
           await saveFiles(project, { ...body, note: shortText(body.note, title) });
         } catch (error) {
@@ -334,7 +374,7 @@ async function api(req, res, [resource, id, action]) {
   if (id === 'usage' && req.method === 'GET') return sendJson(res, 200, await listApps());
 
   if (action === 'restore' && req.method === 'POST' && validId(id)) {
-    return sendJson(res, 200, summary(await beginRestore(id, (await readJson(req)).title)));
+    return sendJson(res, 200, summary(await beginRestore(id, await readJson(req))));
   }
   const project = validId(id) && Object.hasOwn(projects, id) ? projects[id] : null;
   if (!project) return sendJson(res, 404, { error: 'Not found' });
@@ -342,6 +382,8 @@ async function api(req, res, [resource, id, action]) {
   if (route === 'GET ') return sendJson(res, 200, { ...summary(project), log: project.log });
   if (route === 'GET files') return sendJson(res, 200, await git('GET', id));
   if (route === 'GET logs') return sendJson(res, 200, { logs: await appOutput(id) });
+  // Lets Claude look at an app that asks for a password, for a minute.
+  if (route === 'POST pass') return sendJson(res, 200, { cookie: project.lock ? passFor(project, 60) : '' });
   if (route === 'POST cancel') {
     project.cancelled = true;
     await cancelAgent(id);
@@ -365,6 +407,12 @@ async function api(req, res, [resource, id, action]) {
     const body = await readJson(req, SOURCE_LIMIT);
     if (isBusy(project)) return sendJson(res, 409, { error: 'This app is still being built' });
     await saveFiles(project, { ...body, note: shortText(body.note, 'Changed') });
+    return sendJson(res, 200, summary(project));
+  }
+  if (route === 'POST settings') {
+    const body = await readJson(req);
+    if (isBusy(project)) return sendJson(res, 409, { error: 'This app is still being built' });
+    await changeSettings(project, body);
     return sendJson(res, 200, summary(project));
   }
   if (route === 'POST start' || route === 'POST stop') {
@@ -408,11 +456,34 @@ http.createServer(async (req, res) => {
   }
 }).listen(8080, () => console.log('studio: ready'));
 
-// Only the git service can reach this port.
+// Only Appyard's own parts can reach this port, and each can ask only its own question.
+const questions = {
+  '/pushed': { token: internal, answer: (body) => (pushed(body) ? {} : null) },
+  '/door': {
+    token: partToken(internal, 'gateway'),
+    async answer({ id, cookies, typed }) {
+      const project = validId(id) && Object.hasOwn(projects, id) ? projects[id] : null;
+      if (!project) return null;
+      if (!typed) return { state: door(project, cookies) };
+      const { changed, ...result } = await answerDoor(project, typed);
+      if (changed) await save();
+      return { ...result, secure, state: door(project, cookies) };
+    },
+  },
+  '/reach': {
+    token: partToken(internal, 'egress'),
+    answer({ id, token, host }) {
+      const project = validId(id) && Object.hasOwn(projects, id) ? projects[id] : null;
+      return { allowed: !!project && sameSecret(token, internetToken(internal, id)) && mayReach(project, host) };
+    },
+  },
+};
 http.createServer(async (req, res) => {
   try {
-    if (!sameSecret(req.headers.authorization, `Bearer ${internal}`)) return sendJson(res, 401, {});
-    sendJson(res, pushed(await readJson(req)) ? 200 : 404, {});
+    const question = Object.hasOwn(questions, req.url) ? questions[req.url] : null;
+    if (!question || !sameSecret(req.headers.authorization, `Bearer ${question.token}`)) return sendJson(res, 401, {});
+    const answer = await question.answer(await readJson(req));
+    sendJson(res, answer ? 200 : 404, answer ?? {});
   } catch (error) {
     sendJson(res, error.status ?? 500, {});
   }

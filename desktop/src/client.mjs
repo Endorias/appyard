@@ -102,7 +102,7 @@ export async function api(method, path, body) {
 }
 
 /** Opens one page of an app the way a browser would. */
-export function visit(url, path) {
+export function visit(url, path, cookie) {
   const address = new URL(path, url);
   if (address.origin !== new URL(url).origin) throw new Notice('Give a path within the app, such as /about');
   // Older macOS versions cannot look up names ending in .localhost, so connect to this computer directly.
@@ -112,7 +112,7 @@ export function visit(url, path) {
       host: local ? '127.0.0.1' : address.hostname,
       port: address.port,
       path: address.pathname + address.search,
-      headers: { host: address.host },
+      headers: { host: address.host, ...(cookie && { cookie }) },
       timeout: 10_000,
     }, async (res) => {
       let body = '';

@@ -1,11 +1,12 @@
 // What runs in Kubernetes for each app: the agent's pod, the pipeline's pod, and the app itself.
 import { lookup } from 'node:dns/promises';
 import { createInterface } from 'node:readline';
-import { env, gitToken } from './lib.mjs';
+import { env, gitToken, internetToken } from './lib.mjs';
 import { apply, kube, logStream, logTail, pathOf, remove, sleep } from './kube.mjs';
 
 const gitSecret = env('GIT_SECRET');
-const appMemory = env('APP_MEMORY', '256Mi');
+const internal = env('INTERNAL_TOKEN');
+const appMemory = { small: env('APP_MEMORY', '256Mi'), medium: env('APP_MEMORY_MEDIUM', '512Mi'), large: env('APP_MEMORY_LARGE', '1Gi') };
 const buildMemory = env('BUILD_MEMORY', '2Gi');
 const buildMinutes = Number(env('BUILD_MINUTES', '20'));
 const model = process.env.MODEL ?? '';
@@ -125,32 +126,50 @@ export async function runPipeline(id, commit) {
   });
 }
 
-const deployment = (id, commit, firstStep) => ({
+/** The part of an app's settings that its pod is made with. Changing it takes a restart. */
+const podLabels = ({ commit, settings }) => ({
+  'appyard/commit': commit, 'appyard/size': settings.size, 'appyard/internet': settings.internet.length ? 'some' : 'none',
+});
+export const samePod = (a, b) => JSON.stringify(podLabels({ commit: '', settings: a })) === JSON.stringify(podLabels({ commit: '', settings: b }));
+const runsVersion = (pod, version) => Object.entries(podLabels(version)).every(([name, value]) => pod.metadata.labels[name] === value);
+
+/** What an app needs besides its code when it may reach some internet addresses. The way out checks each address. */
+async function internetAccess(id, settings) {
+  if (!settings.internet.length) return { firstStep: await waitForRules(), variables: {}, hostAliases: [] };
+  return {
+    firstStep: await waitForRules(['egress:3129']),
+    variables: { HTTPS_PROXY: `http://${id}:${internetToken(internal, id)}@egress:3129`, NO_PROXY: 'localhost,127.0.0.1', NODE_USE_ENV_PROXY: 1 },
+    hostAliases: [{ ip: (await lookup('egress')).address, hostnames: ['egress'] }],
+  };
+}
+
+const deployment = (id, version, { firstStep, variables, hostAliases }, replicas = 1) => ({
   apiVersion: 'apps/v1', kind: 'Deployment',
   metadata: { namespace: APPS, name: `app-${id}` },
   spec: {
-    replicas: 1,
+    replicas,
     revisionHistoryLimit: 1,
     // The old version keeps answering until the new one is ready.
     strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
     selector: { matchLabels: { 'appyard/app': id } },
     template: {
-      metadata: { labels: { 'appyard/app': id, 'appyard/commit': commit } },
+      metadata: { labels: { 'appyard/app': id, ...podLabels(version) } },
       spec: {
         automountServiceAccountToken: false,
         enableServiceLinks: false,
         dnsPolicy: 'None',
         dnsConfig: { nameservers: ['127.0.0.1'] },
+        hostAliases,
         securityContext: podSecurity,
         terminationGracePeriodSeconds: 5,
         initContainers: [firstStep],
         containers: [{
           name: 'app',
           // The node pulls through the registry's NodePort, so this address is the same on every machine.
-          image: `localhost:30500/app-${id}:${commit}`,
-          env: envList({ PORT: 3000, DATA_DIR: '/data' }),
+          image: `localhost:30500/app-${id}:${version.commit}`,
+          env: envList({ PORT: 3000, DATA_DIR: '/data', ...variables }),
           ports: [{ containerPort: 3000 }],
-          resources: { requests: { memory: '32Mi', cpu: '10m' }, limits: { memory: appMemory, cpu: '1' } },
+          resources: { requests: { memory: '32Mi', cpu: '10m' }, limits: { memory: appMemory[version.settings.size], cpu: '1' } },
           securityContext: containerSecurity,
           readinessProbe: { httpGet: { path: '/', port: 3000 }, periodSeconds: 2, timeoutSeconds: 3 },
           volumeMounts: [{ name: 'data', mountPath: '/data' }, { name: 'tmp', mountPath: '/tmp' }],
@@ -169,8 +188,11 @@ async function podsOf(id) {
   return items.sort((a, b) => b.metadata.creationTimestamp.localeCompare(a.metadata.creationTimestamp));
 }
 
-/** Runs the commit's image. If it does not become ready, puts the previous version back and returns its output. */
-export async function release(id, commit, previousCommit) {
+/**
+ * Runs a version: { commit, settings }. If it does not become ready, puts the previous one back and returns
+ * the output of the new one.
+ */
+export async function release(id, version, previous) {
   await apply({
     apiVersion: 'v1', kind: 'PersistentVolumeClaim', metadata: { namespace: APPS, name: `app-${id}` },
     spec: { storageClassName: 'appyard', accessModes: ['ReadWriteOnce'], resources: { requests: { storage: '1Gi' } } },
@@ -179,8 +201,7 @@ export async function release(id, commit, previousCommit) {
     apiVersion: 'v1', kind: 'Service', metadata: { namespace: APPS, name: `app-${id}` },
     spec: { selector: { 'appyard/app': id }, ports: [{ port: 3000 }] },
   });
-  const firstStep = await waitForRules();
-  await apply(deployment(id, commit, firstStep));
+  await apply(deployment(id, version, await internetAccess(id, version.settings)));
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
     const { metadata, spec, status } = await kube('GET', pathOf('Deployment', APPS, `app-${id}`));
@@ -188,13 +209,13 @@ export async function release(id, commit, previousCommit) {
     const [newest, ...others] = await podsOf(id);
     // Only done when the old version is gone, because until then it can still answer.
     if (settled && status.availableReplicas === spec.replicas && !others.length) return { ok: true };
-    if (newest?.metadata.labels['appyard/commit'] === commit && newest.status.containerStatuses?.[0].restartCount >= 2) break;
+    if (newest && runsVersion(newest, version) && newest.status.containerStatuses?.[0].restartCount >= 2) break;
     await sleep(1000);
   }
-  const newest = (await podsOf(id)).find((pod) => pod.metadata.labels['appyard/commit'] === commit);
+  const newest = (await podsOf(id)).find((pod) => runsVersion(pod, version));
   const container = newest?.status.containerStatuses?.[0];
   const output = newest && (await logTail(APPS, newest.metadata.name) || await logTail(APPS, newest.metadata.name, '&previous=true'));
-  if (previousCommit) await apply(deployment(id, previousCommit, firstStep));
+  if (previous) await apply(deployment(id, previous, await internetAccess(id, previous.settings)));
   else await remove('Deployment', APPS, `app-${id}`);
   return { ok: false, output: output || container?.state.waiting?.message || 'The app did not answer GET / on port 3000' };
 }
@@ -213,6 +234,13 @@ export async function listApps() {
     return [id, { state, memory: state === 'running' ? memory[id] : undefined }];
   }));
 }
+
+export async function isStopped(id) {
+  return (await kube('GET', pathOf('Deployment', APPS, `app-${id}`)))?.spec.replicas === 0;
+}
+
+/** Prepares a stopped app for its next start. */
+export const prepareStopped = async (id, version) => apply(deployment(id, version, await internetAccess(id, version.settings), 0));
 
 export const setRunning = (id, on) =>
   kube('PATCH', pathOf('Deployment', APPS, `app-${id}`), { spec: { replicas: on ? 1 : 0 } }, 'application/merge-patch+json');

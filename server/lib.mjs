@@ -45,5 +45,24 @@ export function sendJson(res, status, value, headers = {}) {
   res.end(JSON.stringify(value));
 }
 
+/** The secret that one of Appyard's own parts shows to the studio. It opens nothing else. */
+export const partToken = (internal, part) => createHmac('sha256', internal).update(`part:${part}`).digest('hex');
+
+/** What an app shows to the way out to the internet, so that one app cannot pass for another. */
+export const internetToken = (internal, id) => createHmac('sha256', internal).update(`internet:${id}`).digest('hex');
+
 /** A token that opens a single repository. Nothing needs to be stored to check it. */
 export const gitToken = (secret, access, id) => createHmac('sha256', secret).update(`${access}:${id}`).digest('hex');
+
+/** Asks the studio something, as one of Appyard's own parts. Null when the studio does not know the app. */
+export async function ask(question, token, body) {
+  const res = await fetch(`http://studio:8090/${question}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`The studio answered ${res.status}`);
+  return res.json();
+}

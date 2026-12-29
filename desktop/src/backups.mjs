@@ -14,8 +14,13 @@ import { buildServer, env } from './local.mjs';
 export const backupFolder = join(homedir(), 'Appyard backups');
 const DAY_MS = 24 * 3600_000;
 const SWEEP_MS = 15 * 60_000;
-const KEEP_NEWEST = 20;
-const KEEP_DAYS = 30;
+// What people can choose for an app. An older Appyard on this computer has no choice and gets the default.
+const plans = {
+  hourly: { every: DAY_MS / 24, newest: 48, days: 30, label: 'Hourly' },
+  daily: { every: DAY_MS, newest: 20, days: 30, label: 'Daily' },
+  weekly: { every: 7 * DAY_MS, newest: 20, days: 91, label: 'Weekly' },
+};
+const planOf = (app) => plans[app.settings?.backups] ?? plans.daily;
 const KEEP_AT_LEAST = 3;
 const MAX_BYTES = 2 * 1024 ** 3;
 const UNCHANGED = 3;
@@ -62,14 +67,14 @@ const two = (number) => String(number).padStart(2, '0');
 const fileTime = (date) => `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}.${two(date.getMinutes())}.${two(date.getSeconds())}`;
 
 /** Which backups may go: keeps the newest ones and the last of each recent day, within a total size. */
-export function outdated(backups, now = Date.now()) {
+export function outdated(backups, { newest, days: keepDays } = plans.daily, now = Date.now()) {
   const days = new Set();
   let bytes = 0;
   return backups.filter(({ savedAt, bytes: size }, index) => {
     const day = fileTime(new Date(savedAt)).slice(0, 10);
-    const lastOfDay = !days.has(day) && now - Date.parse(savedAt) < KEEP_DAYS * DAY_MS;
+    const lastOfDay = !days.has(day) && now - Date.parse(savedAt) < keepDays * DAY_MS;
     days.add(day);
-    const keep = index < KEEP_AT_LEAST || ((index < KEEP_NEWEST || lastOfDay) && bytes + size <= MAX_BYTES);
+    const keep = index < KEEP_AT_LEAST || ((index < newest || lastOfDay) && bytes + size <= MAX_BYTES);
     if (keep) bytes += size;
     return !keep;
   });
@@ -119,11 +124,13 @@ async function save(id, reason) {
   const folder = join(backupFolder, id);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const [last] = await backupsOf(id);
-  const about = { id, title: app.title, commit: app.commit, reason: reason.slice(0, 300), savedAt: now.toISOString() };
+  const about = { id, title: app.title, commit: app.commit, reason: reason.slice(0, 300), savedAt: now.toISOString(), settings: app.settings };
+  // A deleted app gets its settings back from its newest backup, so changed settings need a new one.
+  const sameSettings = (backup) => JSON.stringify(backup.settings) === JSON.stringify(app.settings);
   const partial = join(folder, `.${process.pid}-${now.getTime()}.partial`);
   try {
     const { code, errors } = await run(inContainer([
-      '--user', '1000:1000', '-e', `ABOUT=${JSON.stringify(about)}`, '-e', `LAST=${last ? `${last.commit}:${last.data}` : ''}`,
+      '--user', '1000:1000', '-e', `ABOUT=${JSON.stringify(about)}`, '-e', `LAST=${last && sameSettings(last) ? `${last.commit}:${last.data}` : ''}`,
       ...mount(`appyard-apps/app-${id}`, '/data'), ...mount(`appyard/git/${id}.git`, '/repository', ',readonly'),
     ], ['node', 'backup.mjs', 'save']), { output: partial });
     checked.set(id, Date.now());
@@ -135,11 +142,11 @@ async function save(id, reason) {
     if (!saved) throw new Error('The backup file is not complete');
     // Claude Desktop can run this extension twice, and then both may have made the same backup.
     const [newest] = await backupsOf(id);
-    if (newest?.commit === saved.commit && newest.data === saved.data) return newest;
+    if (newest?.commit === saved.commit && newest.data === saved.data && sameSettings(newest)) return newest;
     let name = fileTime(now);
     for (let n = 2; existsSync(join(folder, name + extension)); n++) name = `${fileTime(now)} (${n})`;
     await rename(partial, join(folder, name + extension));
-    for (const { path } of outdated(await backupsOf(id))) await rm(path, { force: true });
+    for (const { path } of outdated(await backupsOf(id), planOf(app))) await rm(path, { force: true });
     return { ...saved, name };
   } finally {
     await rm(partial, { force: true });
@@ -155,6 +162,9 @@ export function backUp(id, reason) {
       return saved;
     } catch (error) {
       if (error.waiting) throw error; // Appyard itself is still starting.
+      // An app that was deleted in the meantime is not a problem.
+      const apps = await api('GET', 'projects').catch(() => null);
+      if (apps && !apps.some((app) => app.id === id)) return null;
       problem = error.message;
       throw new Notice(`The backup did not work: ${error.message}`);
     }
@@ -181,15 +191,15 @@ export async function backUpWhenRunning(id, reason) {
   }
 }
 
-/** Saves versions that came about in another way, and once a day the data that people entered. */
+/** Saves versions that came about in another way, and the data that people entered as often as they chose. */
 async function sweep() {
   if (!(await reachable())) return;
   for (const app of await api('GET', 'projects')) {
     if (busy(app) || !app.commit) continue;
     const [last] = await backupsOf(app.id);
     const newVersion = last?.commit !== app.commit;
-    if (!newVersion && Date.now() - Math.max(Date.parse(last.savedAt), checked.get(app.id) ?? 0) < DAY_MS) continue;
-    await backUp(app.id, newVersion ? 'This version' : 'Daily').catch((error) => console.error(error.message));
+    if (!newVersion && Date.now() - Math.max(Date.parse(last.savedAt), checked.get(app.id) ?? 0) < planOf(app).every) continue;
+    await backUp(app.id, newVersion ? 'This version' : planOf(app).label).catch((error) => console.error(error.message));
   }
 }
 
@@ -204,7 +214,7 @@ export function startSweeping() {
 /** Puts back the code and the data of a backup and starts the app. Also works for an app that was deleted. */
 export async function restore(id, name) {
   const backup = (await backupsOf(id)).find((b) => b.name === name);
-  await api('POST', `projects/${id}/restore`, { title: backup.title });
+  await api('POST', `projects/${id}/restore`, { title: backup.title, settings: backup.settings });
   try {
     // After deleting an app its folder is gone. The apps' folder itself belongs to root.
     const folder = await run(inContainer(['--user', '0', '-v', 'appyard_files:/files'], ['mkdir', '-p', '-m', '0777', `/files/appyard-apps/app-${id}`]));

@@ -1,7 +1,7 @@
 // Sets up Appyard in a folder: secrets, images, Kubernetes, services. Safe to run again, for example after
 // changing .env or updating the code. Uses only the docker command, so it is the same on every system.
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -137,10 +137,12 @@ export async function setup({ folder, apiKey = '', onStep = () => {} }) {
     { apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'appyard', labels: { 'pod-security.kubernetes.io/enforce': 'restricted' } } },
     object('ConfigMap', 'settings', {
       AGENT_ENABLED: String(agent),
-      ...pick(['MODEL', 'MODEL_BASE_URL', 'APP_MEMORY', 'BUILD_MEMORY', 'BUILD_MINUTES', 'MAX_BUILDS', 'ALLOWED_HOSTS', 'APPS_DOMAIN', 'APP_URL', 'SECURE_COOKIES']),
+      ...pick(['MODEL', 'MODEL_BASE_URL', 'APP_MEMORY', 'APP_MEMORY_MEDIUM', 'APP_MEMORY_LARGE', 'BUILD_MEMORY', 'BUILD_MINUTES', 'MAX_BUILDS', 'ALLOWED_HOSTS', 'APPS_DOMAIN', 'APP_URL', 'SECURE_COOKIES']),
     }),
     object('Secret', 'model', pick(['ANTHROPIC_API_KEY'])),
     object('Secret', 'studio', pick(['STUDIO_PASSWORD'])),
+    // The same as partToken in server/lib.mjs.
+    ...['gateway', 'egress'].map((part) => object('Secret', part, { STUDIO_TOKEN: createHmac('sha256', settings.INTERNAL_TOKEN).update(`part:${part}`).digest('hex') })),
     object('Secret', 'internal', pick(['INTERNAL_TOKEN', 'GIT_SECRET'])),
   ];
   await kubectl(['apply', '-f', '-'], { input: objects.map((o) => JSON.stringify(o)).join('\n---\n') });

@@ -1,7 +1,9 @@
 // Tests the packed extension the way Claude Desktop uses it: an empty computer, then a real app.
+// SMOKE_HOST can name another internet address to reach, for a computer without internet.
 // It sets up Appyard on this computer, so it only runs on throwaway machines: CI=true node test/smoke.mjs FOLDER
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
+import http from 'node:http';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -27,6 +29,42 @@ async function call(name, args = {}) {
   console.log(`> ${name}, ${Math.round((Date.now() - started) / 1000)} s${isError ? ', error' : ''}\n${text.slice(0, 1500)}\n`);
   return { text, isError };
 }
+
+const defaults = { internet: [], size: 'small', backups: 'daily', password: false };
+const host = process.env.SMOKE_HOST ?? 'registry.npmjs.org';
+
+/** Opens an address of an app like a browser, with its own cookies. */
+const browser = () => {
+  let cookie = '';
+  return (link, { form, origin } = {}) => new Promise((done, fail) => {
+    const url = new URL(link);
+    const req = http.request({
+      host: '127.0.0.1', port: url.port, path: url.pathname + url.search, method: form ? 'POST' : 'GET',
+      headers: { host: url.host, ...(cookie && { cookie }), ...(form && { 'content-type': 'application/x-www-form-urlencoded', origin: origin ?? url.origin }) },
+    }, async (res) => {
+      let body = '';
+      for await (const chunk of res) body += chunk;
+      cookie = res.headers['set-cookie']?.[0].split(';')[0] ?? cookie;
+      done({ status: res.statusCode, body });
+    });
+    req.on('error', fail);
+    req.end(form && String(new URLSearchParams(form)));
+  });
+};
+
+const internetApp = `
+const http = require('node:http');
+const https = require('node:https');
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+const byModule = (host) => new Promise((done) => https.get('https://' + host, (res) => { res.resume(); done(res.statusCode); }).on('error', () => done('refused')));
+const byFetch = (host) => fetch('https://' + host).then((res) => res.status, () => 'refused');
+http.createServer(async (req, res) => {
+  if (req.url === '/limit') return res.end('memory ' + process.constrainedMemory());
+  if (req.url === '/cookie') return res.end('cookie: ' + (req.headers.cookie ?? 'none'));
+  const [, how, host] = req.url.split('/');
+  res.end(how ? 'result ' + await (how === 'fetch' ? byFetch : byModule)(host) : 'secret page');
+}).listen(process.env.PORT);
+`;
 
 const appSource = (label) => `
 const http = require('node:http');
@@ -56,7 +94,8 @@ try {
   }
   assert.equal(apps.text, 'There are no apps yet.');
 
-  const created = await call('create_app', { title: 'Shopping list', files: [{ path: 'server.js', content: appSource('first') }] });
+  assert.match((await call('setup_questions')).text, /password[^]*\(default\)/);
+  const created = await call('create_app', { title: 'Shopping list', files: [{ path: 'server.js', content: appSource('first') }], settings: defaults });
   const app_id = created.text.match(/\(id ([a-z0-9-]+)\)/)[1];
   let page;
   for (let attempt = 0; attempt < 5 && !/first 1 items/.test(page?.text); attempt++) page = await call('check_app', { app_id, path: '/add' });
@@ -91,6 +130,51 @@ try {
   assert.match((await call('change_app', { app_id, summary: 'Third', files: [{ path: 'server.js', content: appSource('third') }] })).text, /is running/);
   assert.match((await call('check_app', { app_id })).text, /third 1 items/);
   await call('delete_app', { app_id });
+
+  // The settings: a password chosen in the browser, only the allowed internet address, and more memory.
+  const safe = await call('create_app', { title: 'Safe', files: [{ path: 'server.js', content: internetApp }], settings: { ...defaults, internet: [host], size: 'medium', password: true } });
+  const link = safe.text.match(/http\S+/)[0];
+  const id = safe.text.match(/\(id ([a-z0-9-]+)\)/)[1];
+  const check = async (path) => {
+    for (let attempt = 0; ; attempt++) {
+      const { text } = await call('check_app', { app_id: id, path });
+      if (attempt === 5 || !/still starting/.test(text)) return text;
+    }
+  };
+  assert.match(await check('/'), /secret page/);
+  for (const how of ['fetch', 'module']) {
+    assert.match(await check(`/${how}/${host}`), /result [2-4]\d\d/);
+    assert.match(await check(`/${how}/example.org`), /result refused/);
+  }
+  assert.match(await check('/limit'), /memory 536870912/);
+  const home = new URL('/', link).href;
+  const form = new URL('/.appyard/password', link).href;
+  const key = new URL(link).searchParams.get('key');
+  const [owner, stranger] = [browser(), browser()];
+  assert.equal((await stranger(home)).status, 401);
+  assert.equal((await stranger(form, { form: { password: 'stranger1' } })).status, 401);
+  assert.equal((await stranger(form, { form: { password: 'stranger1', key }, origin: 'http://other.localhost:8081' })).status, 403);
+  assert.match((await owner(link)).body, /Choose a password/);
+  assert.equal((await owner(form, { form: { password: 'short', key } })).status, 401);
+  assert.equal((await owner(form, { form: { password: 'long enough', key } })).status, 303);
+  assert.match((await owner(home)).body, /secret page/);
+  assert.match((await owner(new URL('/cookie', link).href)).body, /cookie: none/);
+  assert.equal((await stranger(form, { form: { password: 'stranger1', key } })).status, 401);
+  assert.doesNotMatch((await stranger(home)).body, /secret page/);
+  assert.equal((await stranger(form, { form: { password: 'long enough' } })).status, 303);
+  assert.match((await stranger(home)).body, /secret page/);
+  assert.doesNotMatch((await call('list_apps')).text, /key=/);
+
+  // A backup brings back the settings too, and a new password signs everyone out.
+  const gone = (await call('delete_app', { app_id: id })).text.match(/last backup is "([^"]+)"/)[1];
+  const back = await call('restore_app', { app_id: id, backup: gone });
+  assert.match(back.text, /password\?key=/);
+  assert.equal((await owner(home)).status, 401);
+  assert.match((await call('list_apps')).text, new RegExp(`internet only to ${host}; size medium; daily backups; asks for a password`));
+  assert.match((await call('change_app_settings', { app_id: id, internet: [], password: false })).text, /no internet; size medium; daily backups; no password/);
+  assert.match(await check(`/fetch/${host}`), /result refused/);
+  assert.match((await owner(home)).body, /secret page/);
+  await call('delete_app', { app_id: id });
   console.log('Everything works.');
 } finally {
   await client.close();

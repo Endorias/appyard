@@ -20,8 +20,10 @@
     }
   },
   "tools": [
+    { "name": "setup_questions", "description": "See what to ask before creating an app" },
     { "name": "create_app", "description": "Create an app and start it" },
     { "name": "change_app", "description": "Change an app's files and restart it" },
+    { "name": "change_app_settings", "description": "Change an app's internet access, size, backups or password" },
     { "name": "list_apps", "description": "List your apps" },
     { "name": "check_app", "description": "See whether an app works, and its output" },
     { "name": "read_app_files", "description": "Read an app's source" },

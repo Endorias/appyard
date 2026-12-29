@@ -9,7 +9,7 @@ Rules for the app:
 - `GET /` is also the health check and runs every few seconds, so it must not change any data.
 - Save anything that must survive a restart in the directory `process.env.DATA_DIR` (/data). Everything
   else is read-only while the app runs, except /tmp. For a database use the built-in `node:sqlite`.
-- The running app has no internet access. Bundle fonts, scripts and images with the app, and do not call
+- The running app has no internet access, unless its owner allowed some addresses in Claude Desktop. Bundle fonts, scripts and images with the app, and do not call
   outside APIs. If the request needs one, build what you can and say plainly what will not work.
 - Prefer no dependencies. If you need some, list them in `package.json`. Install scripts do not run, so
   avoid packages with native code. There is no build step after you finish: commit any built files.

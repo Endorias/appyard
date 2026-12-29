@@ -199,6 +199,7 @@ spec:
   selector: { app: egress }
   ports:
     - { name: p3128, port: 3128 }
+    - { name: p3129, port: 3129 }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -220,6 +221,7 @@ spec:
           command: [node, egress.mjs]
           envFrom:
             - configMapRef: { name: settings }
+            - secretRef: { name: egress }
           readinessProbe: { tcpSocket: { port: 3128 }, periodSeconds: 3 }
           resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
@@ -257,6 +259,7 @@ spec:
           command: [node, gateway.mjs]
           envFrom:
             - configMapRef: { name: settings }
+            - secretRef: { name: gateway }
           readinessProbe: { tcpSocket: { port: 8081 }, periodSeconds: 3 }
           resources: { requests: { memory: 32Mi, cpu: 10m }, limits: { memory: 256Mi } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
@@ -322,7 +325,7 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - { ports: [{ port: 8080 }] }
-    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: git } } }], ports: [{ port: 8090 }] }
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: git } } }, { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: gateway } } }, { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: egress } } }], ports: [{ port: 8090 }] }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -334,6 +337,7 @@ spec:
     - { ports: [{ port: 8081 }] }
   egress:
     - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-apps } } }], ports: [{ port: 3000 }] }
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: studio } } }], ports: [{ port: 8090 }] }
     - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }], ports: [{ port: 53, protocol: UDP }] }
 ---
 apiVersion: networking.k8s.io/v1
@@ -366,6 +370,7 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-build } } }], ports: [{ port: 3128 }] }
+    - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard-apps } }, podSelector: { matchLabels: { appyard/internet: some } } }], ports: [{ port: 3129 }] }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -414,3 +419,13 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: gateway } } }], ports: [{ port: 3000 }] }
+---
+# Apps that may reach some internet addresses. The way out asks the studio about each address.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { namespace: appyard-apps, name: internet }
+spec:
+  podSelector: { matchLabels: { appyard/internet: some } }
+  policyTypes: [Egress]
+  egress:
+    - { to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: appyard } }, podSelector: { matchLabels: { app: egress } } }], ports: [{ port: 3129 }] }
